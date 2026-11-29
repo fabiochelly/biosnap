@@ -101,11 +101,31 @@ fn convert(data: &[u8], w: usize, h: usize, stride: usize) -> Shot {
 /// Photo du moniteur : DXGI d'abord, GDI si DXGI échoue (session distante,
 /// écran tourné, pilote sans duplication…).
 pub fn grab(m: &Monitor, log: &dyn Fn(&str)) -> Option<Shot> {
+    if let Some(p) = std::env::var_os("BIOSNAP_FAKE_SHOT") {
+        return fake(std::path::Path::new(&p));
+    }
     match unsafe { dxgi(m, log) } {
         Ok(s) => return Some(s),
         Err(e) => log(&format!("DXGI indisponible ({e}), repli sur GDI")),
     }
     unsafe { gdi(m) }
+}
+
+/// Diagnostic (BIOSNAP_FAKE_SHOT=image.png) : une image PNG tient lieu de
+/// photo, pour essayer l'édition sans écran réel (Wine sans affichage…).
+fn fake(path: &std::path::Path) -> Option<Shot> {
+    let mut dec = png::Decoder::new(std::fs::File::open(path).ok()?);
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut rd = dec.read_info().ok()?;
+    let mut buf = vec![0; rd.output_buffer_size()];
+    let info = rd.next_frame(&mut buf).ok()?;
+    let ch = info.color_type.samples();
+    let bgra: Vec<u8> = buf[..info.buffer_size()]
+        .chunks_exact(ch)
+        .flat_map(|p| if ch >= 3 { [p[2], p[1], p[0], 255] } else { [p[0], p[0], p[0], 255] })
+        .collect();
+    let (w, h) = (info.width as usize, info.height as usize);
+    Some(convert(&bgra, w, h, w * 4))
 }
 
 unsafe fn dxgi(m: &Monitor, log: &dyn Fn(&str)) -> windows::core::Result<Shot> {
@@ -127,15 +147,34 @@ unsafe fn dxgi(m: &Monitor, log: &dyn Fn(&str)) -> windows::core::Result<Shot> {
                     // L'image dupliquée n'est pas tournée : GDI le fait pour nous.
                     return Err(windows::Win32::Foundation::E_NOTIMPL.into());
                 }
-                return duplicate(&adapter, &output, log);
+                let (device, ctx) = device_for(&adapter, log)?;
+                return duplicate(&device, &ctx, &output, log);
             }
         }
     }
 }
 
-unsafe fn duplicate(adapter: &IDXGIAdapter1, output: &IDXGIOutput, log: &dyn Fn(&str)) -> windows::core::Result<Shot> {
+type Device = (ID3D11Device, ID3D11DeviceContext);
+
+thread_local! {
+    /// Périphérique D3D11 gardé d'une capture à l'autre (démon), par carte
+    /// graphique : sa création coûte plusieurs dizaines de millisecondes.
+    static DEVICE: std::cell::RefCell<Option<(i64, Device)>> = const { std::cell::RefCell::new(None) };
+}
+
+unsafe fn device_for(adapter: &IDXGIAdapter1, log: &dyn Fn(&str)) -> windows::core::Result<Device> {
     use windows::Win32::Foundation::E_FAIL;
     unsafe {
+        let luid = adapter.GetDesc1()?.AdapterLuid;
+        let key = ((luid.HighPart as i64) << 32) | luid.LowPart as i64;
+        let cached = DEVICE.with(|d| d.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, dev)| dev.clone()));
+        if let Some(dev) = cached {
+            // Pilote mis à jour, carte réinitialisée… : on en refait un.
+            if dev.0.GetDeviceRemovedReason().is_ok() {
+                log("capture : périphérique D3D11 réutilisé");
+                return Ok(dev);
+            }
+        }
         let mut device: Option<ID3D11Device> = None;
         let mut ctx: Option<ID3D11DeviceContext> = None;
         D3D11CreateDevice(
@@ -151,8 +190,16 @@ unsafe fn duplicate(adapter: &IDXGIAdapter1, output: &IDXGIOutput, log: &dyn Fn(
         )?;
         let (Some(device), Some(ctx)) = (device, ctx) else { return Err(E_FAIL.into()) };
         log("capture : périphérique D3D11 prêt");
+        DEVICE.with(|d| *d.borrow_mut() = Some((key, (device.clone(), ctx.clone()))));
+        Ok((device, ctx))
+    }
+}
+
+unsafe fn duplicate(device: &ID3D11Device, ctx: &ID3D11DeviceContext, output: &IDXGIOutput, log: &dyn Fn(&str)) -> windows::core::Result<Shot> {
+    use windows::Win32::Foundation::E_FAIL;
+    unsafe {
         let out1: IDXGIOutput1 = output.cast()?;
-        let dup = out1.DuplicateOutput(&device)?;
+        let dup = out1.DuplicateOutput(device)?;
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut res: Option<IDXGIResource> = None;
         // La première image arrive d'ordinaire tout de suite ; une image sans

@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE,
-    VK_LEFT, VK_MENU, VK_NUMPAD0, VK_NUMPAD9, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
+    VK_CAPITAL, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LWIN, VK_MENU, VK_NUMPAD0, VK_RCONTROL, VK_RMENU, VK_RWIN, VK_NUMPAD9, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
@@ -1410,6 +1410,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     app.on_shift();
                     return LRESULT(0);
                 }
+                // Les modificateurs seuls ne font rien : AltGr envoie un Ctrl
+                // fictif qui, sinon, validerait le texte en cours de saisie.
+                if [VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_CAPITAL]
+                    .contains(&vk)
+                {
+                    return LRESULT(0);
+                }
                 let key = match vk {
                     VK_ESCAPE => Key::Esc,
                     VK_RETURN => Key::Enter,
@@ -1500,6 +1507,25 @@ impl Drop for Dib {
     }
 }
 
+impl App {
+    /// Diagnostic (BIOSNAP_DEMO_FRAME) : peint une image de la couche dans
+    /// une section DIB, sans fenêtre, et rend ses pixels en RGBA.
+    pub fn paint_offscreen(&mut self) -> Option<Vec<u8>> {
+        self.dib = unsafe { Dib::new(self.w, self.h) };
+        let bits = self.dib.as_ref()?.bits;
+        self.render();
+        let n = self.w as usize * self.h as usize * 4;
+        let data = unsafe { std::slice::from_raw_parts(bits, n) };
+        let rgba = data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        self.dib = None;
+        Some(rgba)
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+}
+
 /// Ouvre la couche sur `mon` (pixels physiques), la fait vivre jusqu'à la
 /// fin de l'édition, puis la détruit. Rend l'état pour les actions de fin.
 pub fn run(app: App, mon: RECT) -> App {
@@ -1507,7 +1533,7 @@ pub fn run(app: App, mon: RECT) -> App {
     let (w, h) = (app.w, app.h);
     let ptr = Box::into_raw(Box::new(app));
     unsafe {
-        let Ok(hwnd) = CreateWindowExW(
+        let made = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             CLASS,
             w!("biosnap"),
@@ -1520,10 +1546,15 @@ pub fn run(app: App, mon: RECT) -> App {
             None,
             GetModuleHandleW(None).ok().map(|m| m.into()),
             None,
-        ) else {
-            let mut app = *Box::from_raw(ptr);
-            app.exit = true;
-            return app;
+        );
+        let hwnd = match made {
+            Ok(h) => h,
+            Err(e) => {
+                let mut app = *Box::from_raw(ptr);
+                app.log(&format!("fenêtre impossible : {e}"));
+                app.exit = true;
+                return app;
+            }
         };
         {
             let app = &mut *ptr;
@@ -1545,6 +1576,8 @@ pub fn run(app: App, mon: RECT) -> App {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         let _ = UpdateWindow(hwnd);
+        // Croix tout de suite, sans attendre un mouvement de la souris.
+        (*ptr).set_cursor();
         (*ptr).log("première image affichée");
 
         let mut msg = MSG::default();

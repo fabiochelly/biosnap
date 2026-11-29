@@ -243,6 +243,8 @@ fn session(t0: Instant, warm: &mut Warm, quit_after_toast: bool) -> bool {
     let demo = std::env::var_os("BIOSNAP_DEMO").is_some();
     let mon = capture::monitor_under_cursor();
     let sf = mon.sf;
+    let r = mon.rect;
+    log(&format!("moniteur {}×{} en ({}, {}), échelle {sf}", r.right - r.left, r.bottom - r.top, r.left, r.top));
     // Polices, glyphes et icônes pendant la copie d'écran.
     let cached = warm.icons.take().filter(|(s, _)| *s == sf).map(|(_, i)| i);
     let warm_job = cached.is_none().then(|| {
@@ -271,6 +273,15 @@ fn session(t0: Instant, warm: &mut Warm, quit_after_toast: bool) -> bool {
         debug,
         demo,
     });
+    let mut app = app;
+    if let Some(p) = std::env::var_os("BIOSNAP_DEMO_FRAME") {
+        // Diagnostic : l'image de la couche, peinte sans fenêtre, dans un PNG.
+        if let Some(rgba) = app.paint_offscreen() {
+            let (w, h) = app.size();
+            let _ = std::fs::write(p, encode_png(&rgba, w, h));
+        }
+        return false;
+    }
     let mut app = if app.exit { app } else { overlay::run(app, mon.rect) };
     log("couche fermée");
     if let Some(i) = app.take_icons() {
