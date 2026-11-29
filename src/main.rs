@@ -182,6 +182,9 @@ pub struct App {
     /// Second nom (XRGB, opaque) du tampon capturé, attaché tel quel à l'écran.
     alias: Option<Buffer>,
     toast_layer: bool,
+    /// Redimensionnement par un coin : coin tiré et coin opposé, fixe.
+    resizing: Option<(usize, P)>,
+    hover_corner: Option<usize>,
     /// Images source/assombrie réservées pendant l'attente de la capture.
     pub prealloc: Option<std::thread::JoinHandle<(Vec<u8>, Vec<u8>)>>,
 }
@@ -257,6 +260,8 @@ struct FrameCtx<'a> {
     dragging: bool,
     sel: Option<IR>,
     cut: Option<&'a Ann>,
+    /// Coin du cadre survolé ou tiré (poignée de redimensionnement).
+    hot_corner: Option<usize>,
     loupe: Option<&'a Ann>,
     ghost: Option<(P, f32, [u8; 3], String, bool)>,
     font: Option<&'a FontRef<'static>>,
@@ -277,7 +282,7 @@ fn paint_frame(pm: &mut PixmapMut, imgs: &Imgs, c: &FrameCtx) -> Vec<([f32; 4], 
         Phase::Selecting => {
             if let Some(r) = c.hover {
                 copy_rect(imgs.source.data(), pm.data_mut(), width, r);
-                draw::stroke_rect(pm, r, sf);
+                draw::stroke_rect(pm, r, sf, None);
                 if c.dragging {
                     if let Some(f) = c.font_ui {
                         let label = format!("{} × {}", r.w, r.h);
@@ -297,7 +302,7 @@ fn paint_frame(pm: &mut PixmapMut, imgs: &Imgs, c: &FrameCtx) -> Vec<([f32; 4], 
         Phase::Editing => {
             if let (Some(s), Some(work)) = (c.sel, imgs.work.as_ref()) {
                 copy_rect(work.data(), pm.data_mut(), width, s);
-                draw::stroke_rect(pm, s, sf);
+                draw::stroke_rect(pm, s, sf, c.hot_corner);
                 if let Some(cut) = c.cut {
                     draw::draw_cut_preview(pm, cut, s, sf);
                 }
@@ -471,7 +476,10 @@ impl App {
     fn set_cursor(&self) {
         if let Some(d) = self.cursor_dev.as_ref() {
             let text = self.phase == Phase::Editing && self.tool == Tool::Highlight && self.hl_snap;
-            let shape = if self.over_bar() {
+            let corner = self.resizing.map(|(k, _)| k).or(self.hover_corner);
+            let shape = if let Some(k) = corner {
+                if k == 0 || k == 3 { Shape::NwseResize } else { Shape::NeswResize }
+            } else if self.over_bar() {
                 Shape::Default
             } else if text {
                 Shape::Text
@@ -565,6 +573,22 @@ impl App {
             .filter(|x| x.tool == Tool::Number)
             .count()
             + 1
+    }
+
+    /// Coin du cadre sous le pointeur (0 haut-gauche, 1 haut-droit,
+    /// 2 bas-gauche, 3 bas-droit), à 16 px près.
+    fn corner_at(&self, p: P) -> Option<usize> {
+        if self.phase != Phase::Editing || self.current.is_some() || self.text.is_some() {
+            return None;
+        }
+        let c = self.canvas(true)?;
+        let o = 2.5 * self.sf;
+        let (x0, y0) = (c.x as f32 - o, c.y as f32 - o);
+        let (x1, y1) = ((c.x + c.w) as f32 + o, (c.y + c.h) as f32 + o);
+        let r = 16.0 * self.sf;
+        [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+            .iter()
+            .position(|(cx, cy)| (p.x - cx).abs() <= r && (p.y - cy).abs() <= r)
     }
 
     fn over_bar(&self) -> bool {
@@ -689,6 +713,7 @@ impl App {
             dragging: self.dragging,
             sel: self.canvas(true),
             cut: self.current.as_ref().filter(|c| c.tool == Tool::Cut),
+            hot_corner: self.resizing.map(|(k, _)| k).or(self.hover_corner),
             loupe: self.current.as_ref().filter(|c| c.tool == Tool::Loupe),
             ghost: (self.phase == Phase::Editing
                 && self.tool == Tool::Number
@@ -1053,6 +1078,7 @@ impl App {
             self.current = Some(l);
             self.tool = Tool::Number;
             self.ptr = P { x: x0 + sw * 0.25, y: y0 + sh * 0.85 };
+            self.hover_corner = Some(3);
         }
         match std::env::var("BIOSNAP_DEMO_FINISH").as_deref() {
             Ok("copy") => self.finish(Finish::Copy),
@@ -1355,6 +1381,8 @@ fn main() {
         dim_shown: false,
         alias: None,
         toast_layer: false,
+        resizing: None,
+        hover_corner: None,
         warm_job: None,
     };
     // Noms des sorties et formats shm.
@@ -1772,6 +1800,31 @@ impl PointerHandler for App {
 
 impl App {
     fn on_motion(&mut self, qh: &QueueHandle<Self>) {
+        // Coin tiré : la sélection suit le pointeur, le coin opposé reste fixe.
+        if let Some((_, anchor)) = self.resizing {
+            let p = self.ptr;
+            let r = IR {
+                x: anchor.x.min(p.x).round() as i32,
+                y: anchor.y.min(p.y).round() as i32,
+                w: (anchor.x - p.x).abs().round().max(8.0) as i32,
+                h: (anchor.y - p.y).abs().round().max(8.0) as i32,
+            };
+            if let Some(r) = r.intersect(self.screen()) {
+                self.sel = Some(r);
+                self.cache_dirty = true;
+                self.request_redraw(qh);
+            }
+            return;
+        }
+        let corner = if self.over_bar() { None } else { self.corner_at(self.ptr) };
+        if corner != self.hover_corner {
+            self.hover_corner = corner;
+            self.set_cursor();
+            self.request_redraw(qh);
+        }
+        if corner.is_some() {
+            return;
+        }
         // Survol de la barre : surbrillance du bouton et curseur flèche.
         let hover = if self.current.is_none() { self.hit_at(self.ptr) } else { None };
         let over = self.over_bar();
@@ -1838,6 +1891,21 @@ impl App {
                 self.press_at = self.ptr;
             }
             (Phase::Selecting, BTN_RIGHT) => self.exit = true,
+            (Phase::Editing, BTN_LEFT) if !self.over_bar() && self.corner_at(self.ptr).is_some() => {
+                // Le coin opposé de la sélection reste fixe.
+                if let (Some(k), Some(s)) = (self.corner_at(self.ptr), self.sel) {
+                    let (x0, y0, x1, y1) = (s.x as f32, s.y as f32, (s.x + s.w) as f32, (s.y + s.h) as f32);
+                    let anchor = match k {
+                        0 => P { x: x1, y: y1 },
+                        1 => P { x: x0, y: y1 },
+                        2 => P { x: x1, y: y0 },
+                        _ => P { x: x0, y: y0 },
+                    };
+                    self.commit_text();
+                    self.resizing = Some((k, anchor));
+                    self.last_live = false;
+                }
+            }
             (Phase::Editing, BTN_LEFT) if self.over_bar() => {
                 if let Some(h) = self.hit_at(self.ptr) {
                     self.on_hit(h);
@@ -1880,6 +1948,12 @@ impl App {
 
     fn on_release(&mut self, qh: &QueueHandle<Self>, button: u32) {
         if button != BTN_LEFT {
+            return;
+        }
+        if self.resizing.take().is_some() {
+            self.hover_corner = self.corner_at(self.ptr);
+            self.set_cursor();
+            self.request_redraw(qh);
             return;
         }
         match self.phase {

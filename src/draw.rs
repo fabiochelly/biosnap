@@ -967,7 +967,7 @@ fn draw_text_ann(pm: &mut PixmapMut, font: &FontRef<'static>, ann: &Ann, size: f
 // ---------------------------------------------------------------- cadres
 
 /// Cadre de capture : trait fin et équerres d'angle façon viseur.
-pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32) {
+pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32, hot: Option<usize>) {
     let id = Transform::identity();
     let (x0, y0) = (r.x as f32, r.y as f32);
     let (x1, y1) = ((r.x + r.w) as f32, (r.y + r.h) as f32);
@@ -981,14 +981,19 @@ pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32) {
     let th = 3.0 * sf;
     let l = (22.0 * sf).min((x1 - x0) / 3.0 + o).min((y1 - y0) / 3.0 + o).max(6.0 * sf);
     let (ax0, ay0, ax1, ay1) = (x0 - o, y0 - o, x1 + o, y1 + o);
-    let mut pb = PathBuilder::new();
-    for (cx, cy, sx, sy) in [(ax0, ay0, 1.0, 1.0), (ax1, ay0, -1.0, 1.0), (ax0, ay1, 1.0, -1.0), (ax1, ay1, -1.0, -1.0)] {
-        pb.move_to(cx, cy + sy * l);
+    // Ordre des coins : haut-gauche, haut-droit, bas-gauche, bas-droit.
+    for (k, (cx, cy, sx, sy)) in
+        [(ax0, ay0, 1.0, 1.0), (ax1, ay0, -1.0, 1.0), (ax0, ay1, 1.0, -1.0), (ax1, ay1, -1.0, -1.0)].into_iter().enumerate()
+    {
+        // Coin survolé : poignée plus longue et plus épaisse.
+        let (len, w) = if hot == Some(k) { (l * 1.35, th * 1.6) } else { (l, th) };
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx, cy + sy * len);
         pb.line_to(cx, cy);
-        pb.line_to(cx + sx * l, cy);
-    }
-    if let Some(path) = pb.finish() {
-        pm.stroke_path(&path, &paint([255, 255, 255], 250), &stroke(th), id, None);
+        pb.line_to(cx + sx * len, cy);
+        if let Some(path) = pb.finish() {
+            pm.stroke_path(&path, &paint([255, 255, 255], 250), &stroke(w), id, None);
+        }
     }
 }
 
