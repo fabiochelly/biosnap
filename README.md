@@ -190,6 +190,92 @@ trouve pas toujours une icône par son nom dans `~/.local/share/icons`.
 - **Toasts** : petite carte maison de 1,2 s ; les centres de notifications
   imposent souvent une durée minimale bien plus longue.
 
+## Windows
+
+Même outil, mêmes touches et même dessin : seul le frontal change (dossier
+`src/win/`). Le code Wayland n'est pas compilé sous Windows, et le code
+Windows n'existe pas pour Linux.
+
+> **État** : compilé depuis Linux, pas encore essayé sur un vrai Windows.
+> Seuls le rendu des images (barre, pastille, annotations), l'export PNG et
+> l'enregistrement ont tourné, sous Wine sans affichage. Fenêtre, clavier,
+> souris, capture DXGI, presse-papiers, OCR, toast et démon restent à vérifier.
+
+### Compilation
+
+Sous Windows (Rust stable, outils MSVC) :
+
+```sh
+cargo build --release
+```
+
+Depuis Linux, avec [`cargo-xwin`](https://github.com/rust-cross/cargo-xwin)
+(qui télécharge la CRT et le SDK de Microsoft au premier lancement) :
+
+```sh
+rustup target add x86_64-pc-windows-msvc
+cargo install cargo-xwin --locked
+cargo xwin build --release --target x86_64-pc-windows-msvc
+# → target/x86_64-pc-windows-msvc/release/biosnap.exe
+```
+
+La CRT est liée statiquement (`.cargo/config.toml`) : l'exécutable n'a besoin
+d'aucun redistribuable Visual C++. Windows 10 1703 ou plus récent.
+
+### Impr. écran : le mode résident
+
+```sh
+biosnap.exe --daemon
+```
+
+Le processus reste chargé (icône dans la zone de notification : clic =
+capture, clic droit = menu) et prend la touche **Impr. écran** par
+`RegisterHotKey` ; la capture s'ouvre dans le processus, sans lancement de
+programme ni chargement de police. Pour le démarrer avec la session, placer un
+raccourci vers `biosnap.exe --daemon` dans `shell:startup`.
+
+Il faut d'abord **désactiver** « Utiliser la touche Impr. écran pour ouvrir la
+capture d'écran » (Paramètres > Accessibilité > Clavier) : sinon Windows garde
+la touche pour l'Outil Capture. Si la touche est déjà prise, biosnap le
+signale au démarrage.
+
+`biosnap.exe` sans option fait une seule capture, comme sous Linux (pour un
+raccourci clavier d'un autre outil). `--after-launcher` attend 250 ms, le
+temps que le menu Démarrer se referme.
+
+### Différences avec Linux
+
+| | Linux (Hyprland) | Windows |
+|---|---|---|
+| Capture | `wlr-screencopy`, affichage zéro copie | DXGI Desktop Duplication du moniteur sous le pointeur ; GDI en secours (écran tourné, session distante) |
+| Couche | `wlr-layer-shell` | fenêtre popup `WS_EX_TOPMOST`, sans animation DWM, peinte par GDI depuis une section DIB |
+| Fenêtres au clic | socket d'Hyprland | `EnumWindows` + bornes DWM (`DWMWA_EXTENDED_FRAME_BOUNDS`), fenêtres masquées, réduites ou transparentes aux clics ignorées |
+| Presse-papiers | processus fils `--serve-clipboard` | natif : `PNG` + `CF_DIB` pour l'image, `CF_UNICODETEXT` pour le texte |
+| OCR | Tesseract | `Windows.Media.Ocr`, intégré ; une seule langue à la fois |
+| Google Lens | script `lens-search` | `lens-search.exe`/`.cmd` dans le `PATH` s'il existe ; sinon image copiée et lens.google.com ouvert : **Ctrl+V** dans la page |
+| Police | Inter | Inter si installée, sinon Segoe UI Variable (Windows 11), sinon Segoe UI |
+| État | `~/.local/state/biosnap/state` | `%LOCALAPPDATA%\biosnap\state` |
+| Images | `XDG_PICTURES_DIR` | dossier Images (`FOLDERID_Pictures`), ou `BIOSNAP_DIR` |
+| Instance unique | verrou de fichier | mutex nommé `Local\biosnap-capture` (et `Local\biosnap-daemon`) |
+
+Notes :
+
+- **OCR** : les langues sont celles dont le module « Reconnaissance optique de
+  caractères » est installé (Paramètres > Heure et langue > Langue).
+  `BIOSNAP_OCR_LANGS` choisit la première disponible (`fr-FR+en-US`, ou les
+  codes Tesseract `fra+eng`) ; sinon les langues du profil. Sur un écran à
+  100 %, l'image est agrandie ×2 avant la lecture.
+- **Lens** : Google n'accepte l'image que si elle part du navigateur ; sans
+  script maison, le plus simple est donc le collage dans la page.
+- **Clavier** : couleurs `1`–`9`/`0` par code de balayage (AZERTY compris),
+  outils par touche virtuelle (suivent la disposition), texte par `WM_CHAR`
+  (touches mortes et AltGr comprises).
+- **Diagnostic** : `BIOSNAP_DEBUG=1` (la sortie va à la console qui a lancé
+  le programme), `BIOSNAP_DEMO`, `BIOSNAP_DEMO_FINISH`, et deux variables
+  propres à Windows : `BIOSNAP_FAKE_SHOT=image.png` (une image tient lieu de
+  capture) et `BIOSNAP_DEMO_FRAME=sortie.png` (peint une image de la couche
+  sans ouvrir de fenêtre).
+
 ## Licence
 
 MIT, voir [LICENSE](LICENSE). Plusieurs icônes reprennent des tracés de

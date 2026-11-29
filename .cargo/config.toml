@@ -1,0 +1,4 @@
+# Windows : CRT liée statiquement, l'exécutable n'exige pas le
+# redistribuable Visual C++ (VCRUNTIME140.dll). Sans effet sous Linux.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/ignore:4099"]

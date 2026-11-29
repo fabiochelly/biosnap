@@ -2,12 +2,31 @@
 //!
 //! La photo est prise avant même que la couche ne s'affiche, puis l'édition se
 //! fait dans cette même couche plein écran : aucune fenêtre à ouvrir.
+//!
+//! Windows a son propre frontal (`win/`) ; tout le reste de ce fichier est le
+//! frontal Wayland, compilé hors Windows seulement.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+/// Réserve les éléments qui suivent au frontal Wayland (hors Windows).
+macro_rules! wayland_only {
+    ($($i:item)*) => { $(#[cfg(not(windows))] $i)* };
+}
+
+mod draw;
+mod ui;
+#[cfg(windows)]
+mod win;
+
+#[cfg(windows)]
+fn main() {
+    win::main();
+}
+
+wayland_only! {
 
 mod capture;
-mod draw;
 mod hypr;
 mod output;
-mod ui;
 
 use ab_glyph::FontRef;
 use draw::{Ann, IR, P, TOOLS, Tool};
@@ -2168,3 +2187,5 @@ impl Dispatch<wl_callback::WlCallback, ()> for App {
 impl Dispatch<wl_buffer::WlBuffer, ()> for App {
     fn event(_: &mut Self, _: &wl_buffer::WlBuffer, _: wl_buffer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
+
+} // wayland_only!
