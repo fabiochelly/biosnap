@@ -225,13 +225,8 @@ fn paint_glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, sf: f
     let id = Transform::identity();
     let Some(shape) = rounded_rect(x, y, w, h, r) else { return };
     pm.fill_path(&shape, &paint([26, 26, 32], 255), FillRule::Winding, id, None);
-    pm.stroke_path(&shape, &paint([255, 255, 255], 30), &Stroke { width: sf, ..Stroke::default() }, id, None);
-    let mut pb = PathBuilder::new();
-    pb.move_to(x + r, y + 1.0 * sf);
-    pb.line_to(x + w - r, y + 1.0 * sf);
-    if let Some(p) = pb.finish() {
-        pm.stroke_path(&p, &paint([255, 255, 255], 22), &Stroke { width: sf, ..Stroke::default() }, id, None);
-    }
+    // Bordure fine et uniforme, un peu plus claire que le fond.
+    pm.stroke_path(&shape, &paint([255, 255, 255], 62), &Stroke { width: sf, ..Stroke::default() }, id, None);
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
