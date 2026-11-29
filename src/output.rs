@@ -90,25 +90,3 @@ pub fn serve_clipboard(mime: &str) {
     opts.foreground(true);
     let _ = opts.copy(Source::Bytes(data.into_boxed_slice()), mime);
 }
-
-/// Toast bref. Le centre de notifications d'Omarchy impose 5 s minimum et
-/// ignore la durée demandée : on garde la poignée pour le fermer nous-mêmes.
-pub fn toast(summary: &str, body: &str) -> Option<notify_rust::NotificationHandle> {
-    use notify_rust::{Hint, Notification, Timeout, Urgency};
-    Notification::new()
-        .appname("biosnap")
-        // Le centre de notifications d'Omarchy prend l'icône du .desktop
-        // « biosnap » (chemin absolu) ; image-path en renfort.
-        .icon("biosnap")
-        .hint(Hint::ImagePath(format!(
-            "{}/.local/share/icons/hicolor/256x256/apps/biosnap.png",
-            std::env::var("HOME").unwrap_or_default()
-        )))
-        .summary(summary)
-        .body(body)
-        .urgency(Urgency::Low)
-        .timeout(Timeout::Milliseconds(1200))
-        .hint(Hint::Transient(true))
-        .show()
-        .ok()
-}

@@ -181,6 +181,7 @@ pub struct App {
     dim_shown: bool,
     /// Second nom (XRGB, opaque) du tampon capturé, attaché tel quel à l'écran.
     alias: Option<Buffer>,
+    toast_layer: bool,
     /// Images source/assombrie réservées pendant l'attente de la capture.
     pub prealloc: Option<std::thread::JoinHandle<(Vec<u8>, Vec<u8>)>>,
 }
@@ -1079,18 +1080,55 @@ fn state_path() -> std::path::PathBuf {
     base.join("biosnap/state")
 }
 
-fn load_last_tool() -> Option<Tool> {
-    let txt = std::fs::read_to_string(state_path()).ok()?;
-    let key = txt.lines().find_map(|l| l.strip_prefix("tool="))?.chars().next()?;
-    TOOLS.iter().copied().find(|t| t.key() == key)
+/// État retenu d'une capture à l'autre : outil, couleurs (arc-en-ciel compris).
+#[derive(Default)]
+struct State {
+    tool: Option<Tool>,
+    color: Option<[u8; 3]>,
+    rainbow: bool,
+    hl_color: Option<[u8; 3]>,
+    hl_rainbow: bool,
 }
 
-fn save_last_tool(t: Tool) {
+fn parse_rgb(v: &str) -> Option<[u8; 3]> {
+    let mut it = v.split(',').map(|x| x.trim().parse::<u8>().ok());
+    Some([it.next()??, it.next()??, it.next()??])
+}
+
+fn load_state() -> State {
+    let mut st = State::default();
+    let Ok(txt) = std::fs::read_to_string(state_path()) else { return st };
+    for line in txt.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        match k {
+            "tool" => st.tool = v.chars().next().and_then(|c| TOOLS.iter().copied().find(|t| t.key() == c)),
+            "color" => st.color = parse_rgb(v),
+            "rainbow" => st.rainbow = v == "1",
+            "hl_color" => st.hl_color = parse_rgb(v),
+            "hl_rainbow" => st.hl_rainbow = v == "1",
+            _ => {}
+        }
+    }
+    st
+}
+
+fn save_state(app: &App) {
     let p = state_path();
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(p, format!("tool={}\n", t.key()));
+    let rgb = |c: [u8; 3]| format!("{},{},{}", c[0], c[1], c[2]);
+    let _ = std::fs::write(
+        p,
+        format!(
+            "tool={}\ncolor={}\nrainbow={}\nhl_color={}\nhl_rainbow={}\n",
+            app.tool.key(),
+            rgb(app.color),
+            app.rainbow as u8,
+            rgb(app.hl_color),
+            app.hl_rainbow as u8
+        ),
+    );
 }
 
 fn ocr_langs() -> String {
@@ -1248,6 +1286,7 @@ fn main() {
     let cursor_mgr = CursorShapeManager::bind(&globals, &qh).ok();
     let pool = SlotPool::new(4096, &shm).expect("pool shm");
 
+    let saved = if demo { State::default() } else { load_state() };
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
@@ -1290,12 +1329,12 @@ fn main() {
         current: None,
         text: None,
         last_live: false,
-        tool: if demo { Tool::Rect } else { load_last_tool().unwrap_or(Tool::Rect) },
+        tool: if demo { Tool::Rect } else { saved.tool.unwrap_or(Tool::Rect) },
         sizes: TOOLS.map(|t| t.size_spec().0),
-        color: draw::PALETTE[0],
-        hl_color: draw::PALETTE[2],
-        rainbow: false,
-        hl_rainbow: false,
+        color: saved.color.unwrap_or(draw::PALETTE[0]),
+        hl_color: saved.hl_color.unwrap_or(draw::PALETTE[2]),
+        rainbow: saved.rainbow,
+        hl_rainbow: saved.hl_rainbow,
         icons: None,
         bar_hits: Vec::new(),
         bar_rect: None,
@@ -1315,6 +1354,7 @@ fn main() {
         dim: None,
         dim_shown: false,
         alias: None,
+        toast_layer: false,
         warm_job: None,
     };
     // Noms des sorties et formats shm.
@@ -1416,7 +1456,7 @@ fn main() {
     }
 
     if !app.demo && app.phase == Phase::Editing {
-        save_last_tool(app.tool);
+        save_state(&app);
     }
     let Some(f) = app.finish else { return };
     let export = app.export(f == Finish::Ocr);
@@ -1430,36 +1470,82 @@ fn main() {
     let Some((rgba, w, h)) = export else { return };
     let png = if f == Finish::Ocr { Vec::new() } else { output::encode_png(&rgba, w, h) };
     app.log("png encodé");
-    let handle;
+    let toast: (String, String);
     match f {
         Finish::Copy => {
             output::to_clipboard(&png, "image/png");
-            handle = output::toast("Image copiée", "");
+            toast = ("Image copiée".into(), String::new());
         }
         Finish::Save => match output::save(&png) {
             Ok(path) => {
                 output::to_clipboard(path.display().to_string().as_bytes(), "text");
-                handle = output::toast("Enregistrée, chemin copié", &tilde(&path));
+                toast = ("Enregistrée, chemin copié".into(), tilde(&path));
             }
-            Err(e) => handle = output::toast("Échec de l'enregistrement", &e.to_string()),
+            Err(e) => toast = ("Échec de l'enregistrement".into(), e.to_string()),
         },
         Finish::Ocr => match ocr(&rgba, w, h) {
             Some(text) => {
                 output::to_clipboard(text.as_bytes(), "text");
                 let preview: String = text.chars().take(90).collect();
-                handle = output::toast("Texte copié", &preview.replace('\n', " "));
+                toast = ("Texte copié".into(), preview.replace('\n', " "));
             }
-            None => handle = output::toast("Aucun texte reconnu", ""),
+            None => toast = ("Aucun texte reconnu".into(), String::new()),
         },
     }
     app.log("terminé");
-    // Fermeture du toast au bout d'1,2 s. Le verrou est rendu avant :
-    // PRINT peut déjà relancer une capture pendant cette attente invisible.
+    // Toast maison, 1,2 s. Le verrou est rendu avant : PRINT peut déjà
+    // relancer une capture pendant qu'il s'affiche.
     drop(lock);
-    if let Some(h) = handle {
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-        h.close();
+    show_toast(&mut app, &mut eq, &qh, &output, viewporter.as_ref(), &toast.0, &toast.1);
+}
+
+/// Petite carte en haut à droite, pendant 1,2 s : sans clavier ni souris,
+/// et sans passer par le centre de notifications (qui impose 5 s minimum).
+fn show_toast(
+    app: &mut App,
+    eq: &mut wayland_client::EventQueue<App>,
+    qh: &QueueHandle<App>,
+    output: &wl_output::WlOutput,
+    viewporter: Option<&WpViewporter>,
+    title: &str,
+    body: &str,
+) {
+    let (Some(font), Some(vpr)) = (app.font_ui, viewporter) else { return };
+    let sf = if app.sf > 0.0 { app.sf } else { 1.0 };
+    let (pw, ph) = ui::toast_size(font, title, body, sf);
+    let (lw, lh) = ((pw as f32 / sf).ceil() as u32, (ph as f32 / sf).ceil() as u32);
+    let surface = app.compositor.create_surface(qh);
+    let layer = app.layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("biosnap-toast"), Some(output));
+    layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
+    layer.set_margin(14, 14, 0, 0);
+    layer.set_size(lw, lh);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    if let Ok(r) = Region::new(&app.compositor) {
+        layer.wl_surface().set_input_region(Some(r.wl_region()));
     }
+    layer.commit();
+    app.toast_layer = true;
+    let _ = eq.roundtrip(app);
+    let Ok((buf, canvas)) = app.pool.create_buffer(pw as i32, ph as i32, pw as i32 * 4, wl_shm::Format::Argb8888) else { return };
+    let Some(mut pm) = Pixmap::new(pw, ph) else { return };
+    ui::draw_toast(&mut pm.as_mut(), font, title, body, sf);
+    // RGBA prémultiplié → BGRA prémultiplié (Argb8888).
+    for (d, s) in canvas.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+        d[0] = s[2];
+        d[1] = s[1];
+        d[2] = s[0];
+        d[3] = s[3];
+    }
+    let vp = vpr.get_viewport(layer.wl_surface(), qh, ());
+    vp.set_destination(lw as i32, lh as i32);
+    let _ = buf.attach_to(layer.wl_surface());
+    layer.wl_surface().damage_buffer(0, 0, pw as i32, ph as i32);
+    layer.commit();
+    let _ = app.conn.flush();
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    vp.destroy();
+    drop(layer);
+    let _ = app.conn.flush();
 }
 
 // ---------------------------------------------------------------- Wayland
@@ -1502,6 +1588,9 @@ impl LayerShellHandler for App {
         self.exit = true;
     }
     fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
+        if self.toast_layer {
+            return; // le toast a sa taille fixe
+        }
         self.configured = Some((cfg.new_size.0.max(1), cfg.new_size.1.max(1)));
         self.log("couche configurée");
         self.prepare_geometry();

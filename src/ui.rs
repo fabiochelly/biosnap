@@ -538,3 +538,45 @@ fn wheel_pixmap(d: u32) -> std::sync::Arc<Pixmap> {
     cache.lock().unwrap().insert(d, p.clone());
     p
 }
+
+/// Icône de l'application (assets/biosnap.svg), en couleurs, à `px`.
+pub fn app_icon(px: u32) -> Option<Pixmap> {
+    let tree = resvg::usvg::Tree::from_str(include_str!("../assets/biosnap.svg"), &resvg::usvg::Options::default()).ok()?;
+    let mut pm = Pixmap::new(px, px)?;
+    let s = px as f32 / tree.size().width();
+    resvg::render(&tree, Transform::from_scale(s, s), &mut pm.as_mut());
+    Some(pm)
+}
+
+/// Taille (en pixels physiques) de la carte du toast.
+pub fn toast_size(font: &FontRef<'static>, title: &str, body: &str, sf: f32) -> (u32, u32) {
+    let tw = draw::line_width(font, 13.5 * sf, title);
+    let bw = if body.is_empty() { 0.0 } else { draw::line_width(font, 11.5 * sf, body) };
+    let w = (14.0 + 32.0 + 12.0 + 18.0) * sf + tw.max(bw);
+    let h = if body.is_empty() { 56.0 } else { 62.0 } * sf;
+    (w.min(520.0 * sf).ceil() as u32, h.ceil() as u32)
+}
+
+/// Carte du toast : panneau net, icône de l'appli, titre et détail.
+pub fn draw_toast(pm: &mut PixmapMut, font: &FontRef<'static>, title: &str, body: &str, sf: f32) {
+    let (w, h) = (pm.width() as f32, pm.height() as f32);
+    paint_glass(pm, 0.5 * sf, 0.5 * sf, w - sf, h - sf, 14.0 * sf, sf);
+    let ic = (32.0 * sf).round() as u32;
+    if let Some(icon) = app_icon(ic) {
+        pm.draw_pixmap(
+            (14.0 * sf) as i32,
+            ((h - ic as f32) / 2.0) as i32,
+            icon.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+    let x = (14.0 + 32.0 + 12.0) * sf;
+    if body.is_empty() {
+        draw::draw_line(pm, font, 13.5 * sf, x, draw::centered_top(font, 13.5 * sf, h / 2.0), title, [245, 245, 247], 1.0);
+    } else {
+        draw::draw_line(pm, font, 13.5 * sf, x, draw::centered_top(font, 13.5 * sf, h * 0.36), title, [245, 245, 247], 1.0);
+        draw::draw_line(pm, font, 11.5 * sf, x, draw::centered_top(font, 11.5 * sf, h * 0.68), body, [235, 235, 240], 0.65);
+    }
+}
