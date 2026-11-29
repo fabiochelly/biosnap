@@ -1,0 +1,458 @@
+//! Barre d'outils : icônes SVG (style Lucide) rendues par resvg puis teintées,
+//! sur un verre dépoli tiré de l'image affichée dessous.
+
+use crate::draw::{self, PALETTE, TOOLS, Tool, rounded_rect};
+use ab_glyph::FontRef;
+use tiny_skia::{
+    FillRule, Paint, PathBuilder, Pixmap, PixmapMut, Stroke,
+    Transform,
+};
+
+const ICONS: [(&str, &str); 21] = [
+    ("rect", include_str!("../assets/icons/rect.svg")),
+    ("ellipse", include_str!("../assets/icons/ellipse.svg")),
+    ("arrow", include_str!("../assets/icons/arrow.svg")),
+    ("line", include_str!("../assets/icons/line.svg")),
+    ("pen", include_str!("../assets/icons/pen.svg")),
+    ("highlight", include_str!("../assets/icons/highlight.svg")),
+    ("text", include_str!("../assets/icons/text.svg")),
+    ("number", include_str!("../assets/icons/number.svg")),
+    ("blur", include_str!("../assets/icons/blur.svg")),
+    ("pixel", include_str!("../assets/icons/pixel.svg")),
+    ("loupe", include_str!("../assets/icons/loupe.svg")),
+    ("cut", include_str!("../assets/icons/cut.svg")),
+    ("copy", include_str!("../assets/icons/copy.svg")),
+    ("save", include_str!("../assets/icons/save.svg")),
+    ("ocr", include_str!("../assets/icons/ocr.svg")),
+    ("undo", include_str!("../assets/icons/undo.svg")),
+    ("hint-drag", include_str!("../assets/icons/hint-drag.svg")),
+    ("hint-window", include_str!("../assets/icons/hint-window.svg")),
+    ("hint-screen", include_str!("../assets/icons/hint-screen.svg")),
+    ("hint-copy", include_str!("../assets/icons/hint-copy.svg")),
+    ("hint-quit", include_str!("../assets/icons/hint-quit.svg")),
+];
+
+pub fn icon_name(t: Tool) -> &'static str {
+    match t {
+        Tool::Rect => "rect",
+        Tool::Ellipse => "ellipse",
+        Tool::Arrow => "arrow",
+        Tool::Line => "line",
+        Tool::Pen => "pen",
+        Tool::Highlight => "highlight",
+        Tool::Text => "text",
+        Tool::Number => "number",
+        Tool::Blur => "blur",
+        Tool::Pixel => "pixel",
+        Tool::Loupe => "loupe",
+        Tool::Cut => "cut",
+    }
+}
+
+/// Icônes blanches, rastérisées une fois à la taille exacte en pixels.
+pub struct Icons {
+    map: Vec<(&'static str, Pixmap)>,
+}
+
+impl Icons {
+    /// Icônes de la barre à `px`, celles de la pastille d'aide (« hint-… ») à `hint_px`.
+    pub fn new(px: u32, hint_px: u32) -> Self {
+        let opt = resvg::usvg::Options::default();
+        let map = ICONS
+            .iter()
+            .filter_map(|(name, src)| {
+                let size = if name.starts_with("hint-") { hint_px } else { px };
+                let tree = resvg::usvg::Tree::from_str(src, &opt).ok()?;
+                let mut pm = Pixmap::new(size, size)?;
+                let s = size as f32 / tree.size().width();
+                resvg::render(&tree, Transform::from_scale(s, s), &mut pm.as_mut());
+                Some((*name, pm))
+            })
+            .collect();
+        Icons { map }
+    }
+    fn get(&self, name: &str) -> Option<&Pixmap> {
+        self.map.iter().find(|(n, _)| *n == name).map(|(_, p)| p)
+    }
+}
+
+/// Copie une icône blanche en la teignant.
+fn blit_tinted(pm: &mut PixmapMut, icon: &Pixmap, x: f32, y: f32, c: [u8; 3], alpha: f32) {
+    let (x0, y0) = (x.round() as i32, y.round() as i32);
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    let iw = icon.width() as i32;
+    let src = icon.data();
+    let dst = pm.data_mut();
+    for iy in 0..icon.height() as i32 {
+        let py = y0 + iy;
+        if py < 0 || py >= ph {
+            continue;
+        }
+        for ix in 0..iw {
+            let px = x0 + ix;
+            if px < 0 || px >= pw {
+                continue;
+            }
+            let a = src[((iy * iw + ix) * 4 + 3) as usize] as f32 / 255.0 * alpha;
+            if a <= 0.0 {
+                continue;
+            }
+            let i = ((py * pw + px) * 4) as usize;
+            for k in 0..3 {
+                dst[i + k] = (c[k] as f32 * a + dst[i + k] as f32 * (1.0 - a)).round() as u8;
+            }
+            dst[i + 3] = 255;
+        }
+    }
+}
+
+fn paint(c: [u8; 3], a: u8) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color_rgba8(c[0], c[1], c[2], a);
+    p.anti_alias = true;
+    p
+}
+
+/// Dernier verre peint : zone, empreinte du fond, pixels résultants.
+struct GlassCache {
+    rect: [i32; 4],
+    sum: u64,
+    px: Vec<u8>,
+}
+
+fn glass_cache() -> &'static std::sync::Mutex<Vec<GlassCache>> {
+    static C: std::sync::OnceLock<std::sync::Mutex<Vec<GlassCache>>> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// Empreinte rapide d'une zone (un pixel sur 7 en x, une rangée sur 3).
+fn checksum(pm: &mut PixmapMut, r: [i32; 4]) -> u64 {
+    let pw = pm.width() as usize;
+    let d = pm.data_mut();
+    let mut h: u64 = 1469598103934665603;
+    for y in (r[1]..r[1] + r[3]).step_by(3) {
+        for x in (r[0]..r[0] + r[2]).step_by(7) {
+            let i = (y as usize * pw + x as usize) * 4;
+            let v = u32::from_le_bytes([d[i], d[i + 1], d[i + 2], 0]) as u64;
+            h = (h ^ v).wrapping_mul(1099511628211);
+        }
+    }
+    h
+}
+
+/// Fond commun : ombre, verre dépoli, voile sombre, liseré. Le résultat est
+/// mis en cache et recollé tant que le fond dessous n'a pas changé.
+fn glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, sf: f32) {
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    let m = 8.0 * sf;
+    let x0 = ((x - m).floor() as i32).clamp(0, pw);
+    let y0 = ((y - m).floor() as i32).clamp(0, ph);
+    let x1 = ((x + w + m).ceil() as i32).clamp(0, pw);
+    let y1 = ((y + h + m + 4.0 * sf).ceil() as i32).clamp(0, ph);
+    let rect = [x0, y0, x1 - x0, y1 - y0];
+    if rect[2] <= 0 || rect[3] <= 0 {
+        return;
+    }
+    let sum = checksum(pm, rect);
+    let rw = rect[2] as usize * 4;
+    let pwu = pw as usize;
+    {
+        let cache = glass_cache().lock().unwrap();
+        if let Some(c) = cache.iter().find(|c| c.rect == rect && c.sum == sum) {
+            let d = pm.data_mut();
+            for row in 0..rect[3] as usize {
+                let i = ((y0 as usize + row) * pwu + x0 as usize) * 4;
+                d[i..i + rw].copy_from_slice(&c.px[row * rw..(row + 1) * rw]);
+            }
+            return;
+        }
+    }
+    paint_glass(pm, x, y, w, h, r, sf);
+    let d = pm.data_mut();
+    let mut px = Vec::with_capacity(rw * rect[3] as usize);
+    for row in 0..rect[3] as usize {
+        let i = ((y0 as usize + row) * pwu + x0 as usize) * 4;
+        px.extend_from_slice(&d[i..i + rw]);
+    }
+    let mut cache = glass_cache().lock().unwrap();
+    cache.retain(|c| c.rect != rect);
+    cache.push(GlassCache { rect, sum, px });
+    if cache.len() > 4 {
+        cache.remove(0);
+    }
+}
+
+/// Panneau opaque et net : fond sombre plein, liseré et reflet en haut, sans ombre.
+fn paint_glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, sf: f32) {
+    let id = Transform::identity();
+    let Some(shape) = rounded_rect(x, y, w, h, r) else { return };
+    pm.fill_path(&shape, &paint([26, 26, 32], 255), FillRule::Winding, id, None);
+    pm.stroke_path(&shape, &paint([255, 255, 255], 30), &Stroke { width: sf, ..Stroke::default() }, id, None);
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y + 1.0 * sf);
+    pb.line_to(x + w - r, y + 1.0 * sf);
+    if let Some(p) = pb.finish() {
+        pm.stroke_path(&p, &paint([255, 255, 255], 22), &Stroke { width: sf, ..Stroke::default() }, id, None);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit {
+    Tool(Tool),
+    Color(usize),
+    Copy,
+    Save,
+    Ocr,
+    Undo,
+}
+
+pub struct Bar {
+    pub tool: Tool,
+    pub hl_snap: bool,
+    /// Outil dont la palette et le libellé parlent (outil actif ou dernière annotation).
+    pub target: (Tool, f32),
+    /// Teinte fixe de chaque icône d'outil (repérage), indépendante du trait.
+    pub colors: Vec<[u8; 3]>,
+    /// Couleur du trait de l'outil visé.
+    pub draw_color: [u8; 3],
+    pub hover: Option<Hit>,
+    pub editing_text: bool,
+}
+
+// Mesures en pixels logiques.
+const H: f32 = 58.0;
+const PAD: f32 = 9.0;
+const BTN: f32 = 40.0;
+const GAP: f32 = 3.0;
+const SEP: f32 = 15.0;
+const DOT: f32 = 21.0;
+const ICON: f32 = 21.0;
+
+pub fn icon_px(sf: f32) -> u32 {
+    (ICON * sf).round() as u32
+}
+
+pub fn hint_px(sf: f32) -> u32 {
+    (17.0 * sf).round() as u32
+}
+
+/// Éléments de la pastille d'aide : icône, couleur, touche, libellé.
+pub const HINT: [(&str, [u8; 3], &str, &str); 5] = [
+    ("hint-drag", [91, 156, 255], "", "Glisser : zone"),
+    ("hint-window", [61, 220, 151], "", "Clic : fenêtre ou écran"),
+    ("hint-screen", [255, 159, 67], "Espace", "écran entier"),
+    ("hint-copy", [178, 107, 255], "Entrée", "copier l'écran"),
+    ("hint-quit", [255, 99, 99], "Échap", "quitter"),
+];
+
+/// Pendant l'attente de la capture : rastérise d'avance les textes de la
+/// pastille et de la barre, et rend les icônes.
+pub fn warm(font: &FontRef<'static>, sf: f32) -> Icons {
+    for (_, _, k, l) in HINT {
+        draw::warm_glyphs(font, 11.5 * sf, k);
+        draw::warm_glyphs(font, 13.0 * sf, l);
+    }
+    let az = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzéèàçÉ0123456789 ,×^:-";
+    draw::warm_glyphs(font, 13.0 * sf, az);
+    draw::warm_glyphs(font, 11.5 * sf, az);
+    draw::warm_glyphs(font, 9.5 * sf, az);
+    draw::warm_glyphs(font, 8.0 * sf, "Entrée");
+    draw::warm_glyphs(font, 12.0 * sf, "0123456789 ×");
+    Icons::new(icon_px(sf), hint_px(sf))
+}
+
+fn labels(b: &Bar) -> (String, String) {
+    let (t, s) = b.target;
+    let mut title = t.label().to_string();
+    if t == Tool::Highlight {
+        title.push_str(if b.hl_snap { " aimanté" } else { " libre" });
+    }
+    let value = if b.editing_text {
+        "Entrée : valider".to_string()
+    } else {
+        t.size_label(s)
+    };
+    (title, value)
+}
+
+fn label_width(font: &FontRef<'static>, b: &Bar, sf: f32) -> f32 {
+    let (t, v) = labels(b);
+    let w = draw::line_width(font, 13.0 * sf, &t).max(draw::line_width(font, 11.5 * sf, &v));
+    w.max(92.0 * sf) + 6.0 * sf
+}
+
+pub fn bar_size(font: &FontRef<'static>, b: &Bar, sf: f32) -> (f32, f32) {
+    let n = TOOLS.len() as f32;
+    let w = 2.0 * PAD * sf
+        + n * BTN * sf
+        + (n - 1.0) * GAP * sf
+        + SEP * sf
+        + PALETTE.len() as f32 * DOT * sf
+        + SEP * sf
+        + label_width(font, b, sf)
+        + SEP * sf
+        + 4.0 * BTN * sf
+        + 3.0 * GAP * sf;
+    (w, H * sf)
+}
+
+/// Peint la barre en (x, y) ; renvoie les zones cliquables.
+pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &Bar, x: f32, y: f32, sf: f32) -> Vec<([f32; 4], Hit)> {
+    let (w, h) = bar_size(font, b, sf);
+    glass(pm, x, y, w, h, 17.0 * sf, sf);
+    let id = Transform::identity();
+    let mut hits = Vec::new();
+    let btn = BTN * sf;
+    let by = y + (h - btn) / 2.0;
+    let mut cx = x + PAD * sf;
+
+    let sep = |pm: &mut PixmapMut, cx: f32| {
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx, y + 16.0 * sf);
+        pb.line_to(cx, y + h - 16.0 * sf);
+        if let Some(p) = pb.finish() {
+            pm.stroke_path(&p, &paint([255, 255, 255], 30), &Stroke { width: sf, ..Stroke::default() }, id, None);
+        }
+    };
+    let button = |pm: &mut PixmapMut, cx: f32, name: &str, tint: [u8; 3], active: bool, hover: bool, key: &str| {
+        if active {
+            if let Some(p) = rounded_rect(cx, by, btn, btn, 11.0 * sf) {
+                pm.fill_path(&p, &paint(tint, 52), FillRule::Winding, id, None);
+                pm.stroke_path(&p, &paint(tint, 150), &Stroke { width: 1.2 * sf, ..Stroke::default() }, id, None);
+            }
+        } else if hover {
+            if let Some(p) = rounded_rect(cx, by, btn, btn, 11.0 * sf) {
+                pm.fill_path(&p, &paint([255, 255, 255], 26), FillRule::Winding, id, None);
+            }
+        }
+        if let Some(ic) = icons.get(name) {
+            let off = (btn - ic.width() as f32) / 2.0;
+            let a = if active || hover { 1.0 } else { 0.8 };
+            blit_tinted(pm, ic, cx + off, by + off - 4.0 * sf, tint, a);
+        }
+        if !key.is_empty() {
+            // Lettre centrée sous l'icône, dans le bouton.
+            let fs = if key.chars().count() > 2 { 8.0 * sf } else { 9.5 * sf };
+            let kw = draw::line_width(font, fs, key);
+            draw::draw_line(pm, font, fs, cx + (btn - kw) / 2.0, by + btn - fs * 1.35, key, [255, 255, 255], 0.6);
+        }
+    };
+
+    // Outils, chacun dans sa couleur.
+    for t in TOOLS {
+        let tint = b.colors[TOOLS.iter().position(|x| *x == t).unwrap()];
+        let hover = b.hover == Some(Hit::Tool(t));
+        let key = t.key().to_ascii_uppercase().to_string();
+        button(pm, cx, icon_name(t), tint, t == b.tool, hover, &key);
+        hits.push(([cx, by, btn, btn], Hit::Tool(t)));
+        cx += btn + GAP * sf;
+    }
+    cx += SEP * sf / 2.0 - GAP * sf;
+    sep(pm, cx);
+    cx += SEP * sf / 2.0;
+
+    // Palette de l'outil visé (estompée pour les outils sans couleur).
+    let target = b.target.0;
+    let ti = TOOLS.iter().position(|x| *x == target).unwrap();
+    let colored = !matches!(target, Tool::Blur | Tool::Pixel | Tool::Loupe | Tool::Cut);
+    let cur = b.draw_color;
+    for (i, c) in PALETTE.iter().enumerate() {
+        let ccx = cx + DOT * sf / 2.0;
+        let ccy = y + h / 2.0;
+        let r = 7.0 * sf;
+        let a = if colored { 255 } else { 70 };
+        if let Some(p) = PathBuilder::from_circle(ccx, ccy, r) {
+            pm.fill_path(&p, &paint(*c, a), FillRule::Winding, id, None);
+            pm.stroke_path(&p, &paint([255, 255, 255], if colored { 60 } else { 20 }), &Stroke { width: sf, ..Stroke::default() }, id, None);
+        }
+        let selected = colored && *c == cur;
+        let hover = colored && b.hover == Some(Hit::Color(i));
+        if selected || hover {
+            if let Some(p) = PathBuilder::from_circle(ccx, ccy, r + 3.0 * sf) {
+                let al = if selected { 235 } else { 110 };
+                pm.stroke_path(&p, &paint([255, 255, 255], al), &Stroke { width: 1.8 * sf, ..Stroke::default() }, id, None);
+            }
+        }
+        if colored {
+            hits.push(([cx, y + 8.0 * sf, DOT * sf, h - 16.0 * sf], Hit::Color(i)));
+        }
+        cx += DOT * sf;
+    }
+    cx += SEP * sf / 2.0;
+    sep(pm, cx);
+    cx += SEP * sf / 2.0;
+
+    // Nom de l'outil et réglage de la molette.
+    let (title, value) = labels(b);
+    let lw = label_width(font, b, sf);
+    let accent = if colored { b.draw_color } else { b.colors[ti] };
+    let (ty, vy) = (y + h * 0.36, y + h * 0.67);
+    draw::draw_line(pm, font, 13.0 * sf, cx + 3.0 * sf, draw::centered_top(font, 13.0 * sf, ty), &title, [245, 245, 247], 0.95);
+    if let Some(p) = PathBuilder::from_circle(cx + 6.0 * sf, vy, 3.0 * sf) {
+        pm.fill_path(&p, &paint(accent, 255), FillRule::Winding, id, None);
+    }
+    draw::draw_line(pm, font, 11.5 * sf, cx + 13.0 * sf, draw::centered_top(font, 11.5 * sf, vy), &value, [235, 235, 240], 0.6);
+    cx += lw;
+    cx += SEP * sf / 2.0;
+    sep(pm, cx);
+    cx += SEP * sf / 2.0;
+
+    // Actions.
+    let white = [245, 245, 247];
+    for (name, hit, key, tint) in [
+        ("copy", Hit::Copy, "Entrée", [91, 124, 255]),
+        ("save", Hit::Save, "S", white),
+        ("ocr", Hit::Ocr, "O", white),
+        ("undo", Hit::Undo, "^Z", white),
+    ] {
+        let hover = b.hover == Some(hit);
+        // Copier est l'action principale : toujours mise en avant.
+        button(pm, cx, name, tint, hit == Hit::Copy, hover, key);
+        hits.push(([cx, by, btn, btn], hit));
+        cx += btn + GAP * sf;
+    }
+    hits
+}
+
+/// Pastille d'aide de la phase de sélection : icône colorée, touche, libellé.
+pub fn draw_hint(pm: &mut PixmapMut, font: &FontRef<'static>, icons: Option<&Icons>, sf: f32) {
+    let fs = 13.0 * sf;
+    let ks = 11.5 * sf;
+    let h = 46.0 * sf;
+    let gap = 18.0 * sf;
+    let chip_pad = 6.0 * sf;
+    let ic = hint_px(sf) as f32;
+    let ic_gap = 7.0 * sf;
+    let mut w = 2.0 * 15.0 * sf;
+    for (_, _, k, l) in HINT {
+        w += ic + ic_gap;
+        if !k.is_empty() {
+            w += draw::line_width(font, ks, k) + 2.0 * chip_pad + 6.0 * sf;
+        }
+        w += draw::line_width(font, fs, l) + gap;
+    }
+    w -= gap;
+    let x = (pm.width() as f32 - w) / 2.0;
+    let y = pm.height() as f32 - h - 18.0 * sf;
+    glass(pm, x, y, w, h, 14.0 * sf, sf);
+    let mut cx = x + 15.0 * sf;
+    // Axe commun aux icônes, aux touches et aux libellés.
+    let cy = y + h / 2.0;
+    let id = Transform::identity();
+    for (name, color, k, l) in HINT {
+        if let Some(icon) = icons.and_then(|i| i.get(name)) {
+            blit_tinted(pm, icon, cx, cy - ic / 2.0, color, 1.0);
+        }
+        cx += ic + ic_gap;
+        if !k.is_empty() {
+            let kw = draw::line_width(font, ks, k) + 2.0 * chip_pad;
+            if let Some(p) = rounded_rect(cx, cy - 11.0 * sf, kw, 22.0 * sf, 6.0 * sf) {
+                pm.fill_path(&p, &paint([255, 255, 255], 34), FillRule::Winding, id, None);
+            }
+            draw::draw_line(pm, font, ks, cx + chip_pad, draw::centered_top(font, ks, cy), k, [255, 255, 255], 0.9);
+            cx += kw + 6.0 * sf;
+        }
+        draw::draw_line(pm, font, fs, cx, draw::centered_top(font, fs, cy), l, [240, 240, 245], 0.85);
+        cx += draw::line_width(font, fs, l) + gap;
+    }
+}
