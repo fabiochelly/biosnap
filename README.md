@@ -22,7 +22,9 @@ se fait **dans la même couche**, sans fenêtre à ouvrir.
 - Image figée visible **~0,1 ms après la capture** : environ 35 à 50 ms après
   l'appui sur la touche, l'essentiel étant le temps de copie d'Hyprland.
 - Sélection d'une zone, d'une fenêtre (lue sur le socket d'Hyprland) ou de
-  l'écran entier.
+  l'écran entier, dans une visée façon reflex : extérieur flou et assombri,
+  équerres blanches, et au centre un stigmomètre (moitié haute nette et
+  décalée, moitié basse floue) entouré d'une couronne de microprismes.
 - Outils d'annotation, OCR, copie dans le presse-papiers ou enregistrement.
 - Une seule instance à la fois : un second appui ne superpose pas une capture.
 
@@ -163,8 +165,9 @@ trouve pas toujours une icône par son nom dans `~/.local/share/icons`.
 |---|---|
 | `BIOSNAP_DEBUG=1` | chronologie du démarrage sur la sortie d'erreur |
 | `BIOSNAP_DEMO=1` | une annotation de chaque outil, sans prendre le clavier |
-| `BIOSNAP_DEMO_PREVIEW`, `_GROW`, `_CUT`, `_RAINBOW` | variantes de la démo |
-| `BIOSNAP_DEMO_FINISH=copy\|save\|ocr` | termine la démo par cette action |
+| `BIOSNAP_DEMO_PREVIEW`, `_GROW`, `_CUT`, `_RAINBOW`, `_PIPETTE` | variantes de la démo |
+| `BIOSNAP_DEMO_SELECT=1` | démo figée sur la visée (glissé en cours) |
+| `BIOSNAP_DEMO_FINISH=copy\|save\|ocr\|lens\|color` | termine la démo par cette action |
 | `BIOSNAP_NOKB=1` | ne prend pas le clavier (essais) |
 | `BIOSNAP_NO_ZEROCOPY=1` | désactive l'affichage zéro copie |
 | `biosnap --debug-detect image.png x y` | profil du surligneur aimanté autour d'un point |
@@ -177,6 +180,9 @@ trouve pas toujours une icône par son nom dans `~/.local/share/icons`.
   GPU 17 à 30 ms ; elle est plus lente au total et a été écartée.
 - **Démarrage** : la copie est demandée avant tout autre travail ; la mémoire
   des images, les glyphes et les icônes sont préparés pendant l'attente.
+- **Fond flou** : réduit ×4, flouté puis ré-agrandi (~80 ms) dans un fil à
+  part ; l'image nette assombrie s'affiche d'abord, le flou la remplace
+  ensuite sans retarder le démarrage.
 - **Rendu** : `tiny-skia` sur le CPU, panneaux opaques et nets, police Inter
   (variable, graisse Medium), cache de glyphes partagé.
 - **Presse-papiers** : servi par un processus fils (`biosnap --serve-clipboard`)

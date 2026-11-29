@@ -294,12 +294,6 @@ fn paint_frame(pm: &mut PixmapMut, imgs: &Imgs, c: &FrameCtx) -> Vec<([f32; 4], 
                 copy_rect(imgs.source.data(), pm.data_mut(), width, r);
                 draw::draw_reflex(pm, r, sf);
                 draw::stroke_rect(pm, r, sf, None);
-                if let Some(f) = c.font_ui {
-                    // Essais : nom de la texture de la visée en cours.
-                    let k = draw::reflex_style();
-                    let label = format!("{k} · {} (touches 0 à 5)", draw::REFLEX_NAMES[k as usize]);
-                    draw::label_at(pm, f, sf, r.x as f32, (r.y + r.h) as f32 + 6.0 * sf, &label);
-                }
                 if c.dragging {
                     if let Some(f) = c.font_ui {
                         let label = format!("{} × {}", r.w, r.h);
@@ -409,7 +403,7 @@ impl App {
             work: None,
             frame: None,
         });
-        if draw::frame_style() == 6 {
+        {
             // Le fond flou (~80 ms) se calcule à côté : l'image assombrie
             // nette s'affiche d'abord, puis le flou la remplace.
             if let Some(imgs) = self.imgs.as_ref() {
@@ -1818,14 +1812,6 @@ impl App {
                 // Pipette directe sur tout l'écran.
                 self.enter_editing(qh, full);
                 self.select_tool(Tool::Pipette);
-            } else if let Some(v) = match ev.raw_code {
-                // Essais : texture de la visée, touches 0 à 5 (code physique).
-                11 => Some(0),
-                2..=6 => Some(ev.raw_code as u8 - 1),
-                _ => None,
-            } {
-                draw::set_reflex_style(v);
-                self.request_redraw(qh);
             }
             return;
         }

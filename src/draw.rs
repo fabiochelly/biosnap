@@ -1031,7 +1031,7 @@ pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32, hot: Option<usize>) {
     let (x0, y0) = (r.x as f32, r.y as f32);
     let (x1, y1) = ((r.x + r.w) as f32, (r.y + r.h) as f32);
     let fine = (0.5 * sf).max(1.0);
-    frame_lines(pm, x0, y0, x1, y1, fine, sf);
+    frame_lines(pm, x0, y0, x1, y1, fine);
     // Équerres posées juste à l'extérieur : elles ne mordent pas sur l'image.
     let o = 2.5 * sf;
     let th = 2.2 * sf;
@@ -1048,185 +1048,42 @@ pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32, hot: Option<usize>) {
         pb.line_to(cx, cy);
         pb.line_to(cx + sx * len, cy);
         if let Some(path) = pb.finish() {
-            let al = 250;
-            pm.stroke_path(&path, &paint([255, 255, 255], al), &stroke(w), id, None);
+            pm.stroke_path(&path, &paint([255, 255, 255], 250), &stroke(w), id, None);
         }
     }
 }
 
-/// Style des côtés du cadre (essais : BIOSNAP_FRAME=0..5).
-pub fn frame_style() -> u8 {
-    static S: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("BIOSNAP_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(6))
-}
-
-/// Remplit un côté (rectangle fin) d'un dégradé le long de (a → b).
-fn grad_edge(pm: &mut PixmapMut, r: Rect, a: (f32, f32), b: (f32, f32), stops: &[(f32, [u8; 3], u8)]) {
-    let st = stops
-        .iter()
-        .map(|(t, c, al)| tiny_skia::GradientStop::new(*t, Color::from_rgba8(c[0], c[1], c[2], *al)))
-        .collect();
-    let Some(sh) = tiny_skia::LinearGradient::new(
-        tiny_skia::Point::from_xy(a.0, a.1),
-        tiny_skia::Point::from_xy(b.0, b.1),
-        st,
-        tiny_skia::SpreadMode::Pad,
-        Transform::identity(),
-    ) else {
-        return;
-    };
-    let mut p = Paint::default();
-    p.shader = sh;
-    p.anti_alias = true;
-    pm.fill_rect(r, &p, Transform::identity(), None);
-}
-
-/// Les quatre côtés du cadre de sélection.
-fn frame_lines(pm: &mut PixmapMut, x0: f32, y0: f32, x1: f32, y1: f32, fine: f32, sf: f32) {
-    let id = Transform::identity();
-    let outline = |pm: &mut PixmapMut, off: f32, w: f32, c: [u8; 3], a: u8, dash: Option<(f32, f32)>| {
-        if let Some(rect) = Rect::from_ltrb(x0 - off, y0 - off, x1 + off, y1 + off) {
-            let path = PathBuilder::from_rect(rect);
-            let mut st = Stroke { width: w, ..Stroke::default() };
-            if let Some((on, offd)) = dash {
-                st.dash = tiny_skia::StrokeDash::new(vec![on, offd], 0.0);
-            }
-            pm.stroke_path(&path, &paint(c, a), &st, id, None);
-        }
-    };
+/// Côtés du cadre : un filet fin à 20 % d'opacité ; le passage du net au
+/// flou dessine l'essentiel du bord.
+fn frame_lines(pm: &mut PixmapMut, x0: f32, y0: f32, x1: f32, y1: f32, fine: f32) {
     let h = fine / 2.0;
-    // Côtés en rectangles fins : haut, bas, gauche, droite.
-    let edges = [
-        (Rect::from_ltrb(x0 - fine, y0 - fine, x1 + fine, y0), (x0, y0), (x1, y0)),
-        (Rect::from_ltrb(x0 - fine, y1, x1 + fine, y1 + fine), (x0, y1), (x1, y1)),
-        (Rect::from_ltrb(x0 - fine, y0, x0, y1), (x0, y0), (x0, y1)),
-        (Rect::from_ltrb(x1, y0, x1 + fine, y1), (x1, y0), (x1, y1)),
-    ];
-    match frame_style() {
-        // Dégradé : vif près des équerres, discret au milieu des côtés.
-        1 => {
-            for (r, a, b) in edges {
-                if let Some(r) = r {
-                    let w = [255, 255, 255];
-                    grad_edge(pm, r, a, b, &[(0.0, w, 235), (0.5, w, 70), (1.0, w, 235)]);
-                }
-            }
-        }
-        // Double filet : sombre dehors, blanc dedans, lisible sur tout fond.
-        2 => {
-            outline(pm, fine + h, fine, [0, 0, 0], 150, None);
-            outline(pm, h, fine, [255, 255, 255], 220, None);
-        }
-        // Pointillés fins, sur un filet sombre.
-        3 => {
-            outline(pm, h, fine, [0, 0, 0], 120, None);
-            outline(pm, h, fine, [255, 255, 255], 230, Some((6.0 * sf, 4.0 * sf)));
-        }
-        // Filet simple + poignées au milieu de chaque côté.
-        4 => {
-            outline(pm, h, fine, [255, 255, 255], 175, None);
-            let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-            let (l, t) = (16.0 * sf, 4.0 * sf);
-            for (cx, cy, horiz) in [(mx, y0, true), (mx, y1, true), (x0, my, false), (x1, my, false)] {
-                let (w, hh) = if horiz { (l, t) } else { (t, l) };
-                if let Some(p) = rounded_rect(cx - w / 2.0, cy - hh / 2.0, w, hh, t / 2.0) {
-                    pm.fill_path(&p, &paint([255, 255, 255], 245), FillRule::Winding, id, None);
-                    pm.stroke_path(&p, &paint([0, 0, 0], 90), &Stroke { width: sf * 0.6, ..Stroke::default() }, id, None);
-                }
-            }
-        }
-        // Dégradé aux couleurs de l'icône : violet → rose.
-        5 => {
-            // Haut-gauche violet, bas-droit rose, mauve aux deux autres coins.
-            let (v, m, r) = ([124, 92, 255], [190, 84, 205], [255, 77, 141]);
-            for (k, (rc, a, b)) in edges.into_iter().enumerate() {
-                if let Some(rc) = rc {
-                    let (c0, c1) = if k == 0 || k == 2 { (v, m) } else { (m, r) };
-                    grad_edge(pm, rc, a, b, &[(0.0, c0, 240), (1.0, c1, 240)]);
-                }
-            }
-        }
-        // Fond flou : le passage du net au flou dessine seul le bord.
-        6 => outline(pm, h, fine, [255, 255, 255], 51, None),
-        _ => outline(pm, h, fine, [255, 255, 255], 175, None),
+    if let Some(rect) = Rect::from_ltrb(x0 - h, y0 - h, x1 + h, y1 + h) {
+        let path = PathBuilder::from_rect(rect);
+        pm.stroke_path(&path, &paint([255, 255, 255], 51), &Stroke { width: fine, ..Stroke::default() }, Transform::identity(), None);
     }
 }
 
-/// Variante de texture de la couronne (essais : BIOSNAP_REFLEX=0..4, ou
-/// touches 0 à 5 pendant la visée).
-static REFLEX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
-
-pub fn reflex_style() -> u8 {
-    use std::sync::atomic::Ordering;
-    let v = REFLEX.load(Ordering::Relaxed);
-    if v != u8::MAX {
-        return v;
-    }
-    let v = std::env::var("BIOSNAP_REFLEX").ok().and_then(|v| v.parse().ok()).unwrap_or(5).min(5);
-    REFLEX.store(v, Ordering::Relaxed);
-    v
-}
-
-pub fn set_reflex_style(v: u8) {
-    REFLEX.store(v.min(5), std::sync::atomic::Ordering::Relaxed);
-}
-
-pub const REFLEX_NAMES: [&str; 6] = [
-    "flou seul",
-    "microprismes (flou)",
-    "dépoli fin",
-    "anneaux de Fresnel",
-    "microprismes (net)",
-    "microprismes + demi-disque flou",
-];
-
-fn hash2(x: i32, y: i32) -> u32 {
-    let mut v = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
-    v ^= v >> 15;
-    v = v.wrapping_mul(0x2C1B_3C6D);
-    v ^ (v >> 12)
-}
-
-/// Pixel de la couronne selon la variante : `b` flou, `sh` net, carrés de côté `n`.
-fn ring_texture(b: &[u8], sh: &[u8], n: i32, x: i32, y: i32, d: f32, sf: f32) -> [f32; 3] {
-    let at = |img: &[u8], x: i32, y: i32| -> [f32; 3] {
-        let (x, y) = (x.clamp(0, n - 1), y.clamp(0, n - 1));
-        let i = ((y * n + x) * 4) as usize;
-        [img[i] as f32, img[i + 1] as f32, img[i + 2] as f32]
+/// Pixel de la couronne : microprismes (petites pyramides) sur l'image
+/// floue `b` ; chaque facette dévie l'image et prend sa propre lumière.
+/// Carré de côté `n`.
+fn ring_texture(b: &[u8], n: i32, x: i32, y: i32, sf: f32) -> [f32; 3] {
+    let cs = (3.0 * sf).max(3.0);
+    let (dev, light) = (3.0 * sf, 10.0);
+    let (u, v) = ((x as f32 % cs) / cs - 0.5, (y as f32 % cs) / cs - 0.5);
+    let (ox, oy, l) = if u.abs() > v.abs() {
+        if u < 0.0 { (-dev, 0.0, light * 0.5) } else { (dev, 0.0, -light * 0.5) }
+    } else if v < 0.0 {
+        (0.0, -dev, light)
+    } else {
+        (0.0, dev, -light)
     };
-    let add = |p: [f32; 3], g: f32| [(p[0] + g).clamp(0.0, 255.0), (p[1] + g).clamp(0.0, 255.0), (p[2] + g).clamp(0.0, 255.0)];
-    // Microprismes : petites pyramides ; chaque facette dévie l'image et
-    // prend une lumière différente.
-    let prisms = |img: &[u8], cell: f32, dev: f32, light: f32| {
-        let cs = cell.max(3.0);
-        let (u, v) = ((x as f32 % cs) / cs - 0.5, (y as f32 % cs) / cs - 0.5);
-        let (ox, oy, l) = if u.abs() > v.abs() {
-            if u < 0.0 { (-dev, 0.0, light * 0.5) } else { (dev, 0.0, -light * 0.5) }
-        } else if v < 0.0 {
-            (0.0, -dev, light)
-        } else {
-            (0.0, dev, -light)
-        };
-        add(at(img, x + ox as i32, y + oy as i32), l)
-    };
-    match reflex_style() {
-        // Microprismes sur l'image floue.
-        1 | 5 => prisms(b, 3.0 * sf, 3.0 * sf, 10.0),
-        // Dépoli : grain fin monochrome, discret.
-        2 => {
-            let g = (hash2(x, y) & 0xFF) as f32 / 255.0 - 0.5;
-            add(at(b, x, y), g * 16.0 + 4.0)
-        }
-        // Anneaux de Fresnel concentriques.
-        3 => add(at(b, x, y), (d / (1.4 * sf) * std::f32::consts::PI).sin() * 8.0),
-        // Microprismes sur l'image nette : elle se fragmente et scintille.
-        4 => prisms(sh, 3.0 * sf, 4.0 * sf, 8.0),
-        _ => at(b, x, y),
-    }
+    let (sx, sy) = ((x + ox as i32).clamp(0, n - 1), (y + oy as i32).clamp(0, n - 1));
+    let i = ((sy * n + sx) * 4) as usize;
+    [0, 1, 2].map(|k| (b[i + k] as f32 + l).clamp(0.0, 255.0))
 }
 
-/// Visée reflex au centre de la sélection : couronne floue (microprismes)
-/// autour d'un stigmomètre net coupé en deux demi-disques décalés.
+/// Visée reflex au centre de la sélection : couronne de microprismes autour
+/// d'un stigmomètre coupé en deux (haut net et décalé, bas flou).
 pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
     let rr = (52.0 * sf).min(r.w.min(r.h) as f32 / 4.0);
     if rr < 18.0 * sf {
@@ -1264,19 +1121,19 @@ pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
             if d <= rr + 0.5 && d >= ri - 0.5 {
                 // Couronne (microprismes), bords adoucis.
                 let a = ((rr + 0.5 - d).min(d - ri + 0.5)).clamp(0.0, 1.0);
-                let px = ring_texture(b, sh, n, x, y, d, sf);
+                let px = ring_texture(b, n, x, y, sf);
                 for k in 0..3 {
                     dst[o + k] = (px[k] * a + dst[o + k] as f32 * (1.0 - a)) as u8;
                 }
             } else if d < ri - 0.5 {
-                // Stigmomètre : deux demi-disques nets, décalés en sens contraires.
-                // Variante 5 : moitié basse floue, comme avant la mise au point.
-                if dy >= 0.0 && reflex_style() == 5 {
+                // Stigmomètre : moitié haute nette et décalée, moitié basse
+                // floue, comme avant la mise au point.
+                if dy >= 0.0 {
                     let i = ((y * n + x) * 4) as usize;
                     dst[o..o + 3].copy_from_slice(&b[i..i + 3]);
                     continue;
                 }
-                let sx = if dy < 0.0 { x - shift } else { x + shift };
+                let sx = x - shift;
                 if sx >= 0 && sx < n {
                     let i = ((y * n + sx) * 4) as usize;
                     dst[o..o + 3].copy_from_slice(&sh[i..i + 3]);
