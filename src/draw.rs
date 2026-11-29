@@ -1147,7 +1147,7 @@ fn frame_lines(pm: &mut PixmapMut, x0: f32, y0: f32, x1: f32, y1: f32, fine: f32
             }
         }
         // Fond flou : le passage du net au flou dessine seul le bord.
-        6 => outline(pm, h, fine, [255, 255, 255], 65, None),
+        6 => outline(pm, h, fine, [255, 255, 255], 51, None),
         _ => outline(pm, h, fine, [255, 255, 255], 175, None),
     }
 }
@@ -1273,12 +1273,7 @@ pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
     }
     let id = Transform::identity();
     let thin = Stroke { width: (0.6 * sf).max(1.0), ..Stroke::default() };
-    // Traits du cercle : 20 % d'opacité (BIOSNAP_REFLEX_LINES=0 : aucun, essais).
-    let al = std::env::var("BIOSNAP_REFLEX_LINES").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(51);
-    if al == 0 {
-        return;
-    }
-    for rad in [rr, ri] {
+    for (rad, al) in [(rr, 110u8), (ri, 150)] {
         if let Some(p) = PathBuilder::from_circle(cx, cy, rad) {
             pm.stroke_path(&p, &paint([255, 255, 255], al), &thin, id, None);
         }
@@ -1287,7 +1282,7 @@ pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
     pb.move_to(cx - ri, cy);
     pb.line_to(cx + ri, cy);
     if let Some(p) = pb.finish() {
-        pm.stroke_path(&p, &paint([255, 255, 255], al), &thin, id, None);
+        pm.stroke_path(&p, &paint([255, 255, 255], 120), &thin, id, None);
     }
 }
 
