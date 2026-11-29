@@ -410,37 +410,40 @@ impl App {
             work: None,
             frame: None,
         });
-        {
-            // Le flou (~80 ms) se calcule à côté : l'image assombrie nette
-            // s'affiche d'abord, puis sa version floue la remplace. La photo
-            // floue sert aussi à la visée, qui n'a alors plus rien à flouter.
-            if let Some(imgs) = self.imgs.as_ref() {
-                let source = imgs.source.clone();
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.bg_blur = Some(rx);
-                let (conn, qh) = (self.conn.clone(), qh.clone());
-                std::thread::spawn(move || {
-                    if let Some(b) = draw::blurred_background(&source, 3) {
-                        let mut d = b.clone();
-                        for px in d.data_mut().chunks_exact_mut(4) {
-                            for c in &mut px[..3] {
-                                *c = ((*c as u16 * 140) >> 8) as u8;
-                            }
-                        }
-                        let _ = tx.send((b, d));
-                        // Réveille la boucle principale.
-                        conn.display().sync(&qh, ());
-                        let _ = conn.flush();
-                    }
-                });
-            }
-        }
         self.w = w;
         self.h = h;
         self.phase = Phase::Selecting;
         self.log("images prêtes");
         self.prepare_geometry();
         self.request_redraw(qh);
+    }
+
+    /// Lancé après la première image : le flou ne dispute pas les cœurs au
+    /// premier affichage.
+    fn start_bg_blur(&mut self, qh: &QueueHandle<Self>) {
+        // Le flou (~80 ms) se calcule à côté : l'image assombrie nette
+        // s'affiche d'abord, puis sa version floue la remplace. La photo
+        // floue sert aussi à la visée, qui n'a alors plus rien à flouter.
+        if let Some(imgs) = self.imgs.as_ref() {
+            let source = imgs.source.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.bg_blur = Some(rx);
+            let (conn, qh) = (self.conn.clone(), qh.clone());
+            std::thread::spawn(move || {
+                if let Some(b) = draw::blurred_background(&source, 3) {
+                    let mut d = b.clone();
+                    for px in d.data_mut().chunks_exact_mut(4) {
+                        for c in &mut px[..3] {
+                            *c = ((*c as u16 * 140) >> 8) as u8;
+                        }
+                    }
+                    let _ = tx.send((b, d));
+                    // Réveille la boucle principale.
+                    conn.display().sync(&qh, ());
+                    let _ = conn.flush();
+                }
+            });
+        }
     }
 
     fn prepare_geometry(&mut self) {
@@ -862,6 +865,7 @@ impl App {
         if self.first_frame {
             self.first_frame = false;
             self.log("première image affichée");
+            self.start_bg_blur(qh);
             // L'image suivante ajoute la pastille d'aide.
             self.dirty = true;
         }
