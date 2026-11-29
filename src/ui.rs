@@ -8,7 +8,7 @@ use tiny_skia::{
     Transform,
 };
 
-const ICONS: [(&str, &str); 21] = [
+const ICONS: [(&str, &str); 23] = [
     ("rect", include_str!("../assets/icons/rect.svg")),
     ("ellipse", include_str!("../assets/icons/ellipse.svg")),
     ("arrow", include_str!("../assets/icons/arrow.svg")),
@@ -25,6 +25,8 @@ const ICONS: [(&str, &str); 21] = [
     ("save", include_str!("../assets/icons/save.svg")),
     ("ocr", include_str!("../assets/icons/ocr.svg")),
     ("undo", include_str!("../assets/icons/undo.svg")),
+    ("pipette", include_str!("../assets/icons/pipette.svg")),
+    ("lens", include_str!("../assets/icons/lens.svg")),
     ("hint-drag", include_str!("../assets/icons/hint-drag.svg")),
     ("hint-window", include_str!("../assets/icons/hint-window.svg")),
     ("hint-screen", include_str!("../assets/icons/hint-screen.svg")),
@@ -46,6 +48,7 @@ pub fn icon_name(t: Tool) -> &'static str {
         Tool::Pixel => "pixel",
         Tool::Loupe => "loupe",
         Tool::Cut => "cut",
+        Tool::Pipette => "pipette",
     }
 }
 
@@ -203,6 +206,7 @@ pub enum Hit {
     Copy,
     Save,
     Ocr,
+    Lens,
     Undo,
     /// La roue chromatique de la palette : couleur arc-en-ciel.
     Wheel,
@@ -295,8 +299,8 @@ pub fn bar_size(font: &FontRef<'static>, b: &Bar, sf: f32) -> (f32, f32) {
         + SEP * sf
         + label_width(font, b, sf)
         + SEP * sf
-        + 4.0 * BTN * sf
-        + 3.0 * GAP * sf;
+        + 5.0 * BTN * sf
+        + 4.0 * GAP * sf;
     (w, H * sf)
 }
 
@@ -358,7 +362,7 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
     // Palette de l'outil visé (estompée pour les outils sans couleur).
     let target = b.target.0;
     let ti = TOOLS.iter().position(|x| *x == target).unwrap();
-    let colored = !matches!(target, Tool::Blur | Tool::Pixel | Tool::Loupe | Tool::Cut);
+    let colored = !matches!(target, Tool::Blur | Tool::Pixel | Tool::Loupe | Tool::Cut | Tool::Pipette);
     let cur = b.draw_color;
     for (i, c) in PALETTE.iter().enumerate() {
         let ccx = cx + DOT * sf / 2.0;
@@ -432,6 +436,7 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
         ("copy", Hit::Copy, "Entrée", [91, 124, 255]),
         ("save", Hit::Save, "S", white),
         ("ocr", Hit::Ocr, "O", white),
+        ("lens", Hit::Lens, "G", white),
         ("undo", Hit::Undo, "^Z", white),
     ] {
         let hover = b.hover == Some(hit);

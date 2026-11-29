@@ -42,6 +42,7 @@ se fait **dans la même couche**, sans fenêtre à ouvrir.
 | `P` | Pixellisation | taille des blocs |
 | `Z` | Loupe : la zone entourée remplit une bulle agrandie, le reste est assombri | zoom |
 | `X` | Couper une bande (glissé vertical : rangées, horizontal : colonnes) | — |
+| `I` | Pipette : loupe sur les pixels, un clic copie la couleur en `#RRGGBB` | grossissement |
 
 - **Molette** : règle l'outil actif, y compris la dernière annotation tant
   qu'on n'a rien fait d'autre (on trace une ellipse, puis on l'épaissit).
@@ -62,6 +63,8 @@ se fait **dans la même couche**, sans fenêtre à ouvrir.
 | Clic | fenêtre sous le pointeur (écran entier hors fenêtre) |
 | `Espace` | écran entier |
 | `Entrée` / `S` / `O` | copier / enregistrer / OCR de l'écran entier |
+| `G` | recherche Google Lens de l'écran entier |
+| `I` | pipette directement sur tout l'écran |
 | `Échap`, clic droit | quitter |
 
 | Pendant l'édition | |
@@ -69,6 +72,7 @@ se fait **dans la même couche**, sans fenêtre à ouvrir.
 | `Entrée`, `Ctrl+C` | copier l'image dans le presse-papiers |
 | `S`, `Ctrl+S` | enregistrer dans le dossier Images et copier son chemin |
 | `O` | OCR de la zone, texte copié dans le presse-papiers |
+| `G` | recherche Google Lens de la zone (image sans annotations) |
 | `Ctrl+Z`, `Retour arrière` | annuler |
 | `Ctrl+Maj+Z`, `Ctrl+Y` | rétablir |
 | `↑` `→` / `↓` `←` | taille de l'outil |
@@ -81,6 +85,11 @@ La barre d'outils est aussi cliquable. Le dernier outil et les couleurs sont
 retenus d'une capture à l'autre (`~/.local/state/biosnap/state`).
 
 ## Installation
+
+Pour Google Lens : un script `lens-search` dans le `PATH`, appelé comme
+`lens-search --file image.png`, qui ouvre la recherche dans le navigateur.
+L'envoi doit partir du navigateur lui-même : Lens rattache l'image à la session
+qui l'a postée, et un envoi par `curl` reste bloqué sans résultat.
 
 Prérequis : Hyprland (ou un compositeur qui offre `wlr-screencopy`,
 `wlr-layer-shell`, `viewporter` et `single-pixel-buffer`), Rust stable récent.

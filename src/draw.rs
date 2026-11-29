@@ -20,9 +20,10 @@ pub enum Tool {
     Pixel,
     Loupe,
     Cut,
+    Pipette,
 }
 
-pub const TOOLS: [Tool; 12] = [
+pub const TOOLS: [Tool; 13] = [
     Tool::Rect,
     Tool::Ellipse,
     Tool::Arrow,
@@ -35,6 +36,7 @@ pub const TOOLS: [Tool; 12] = [
     Tool::Pixel,
     Tool::Loupe,
     Tool::Cut,
+    Tool::Pipette,
 ];
 
 impl Tool {
@@ -52,6 +54,7 @@ impl Tool {
             Tool::Pixel => 'p',
             Tool::Loupe => 'z',
             Tool::Cut => 'x',
+            Tool::Pipette => 'i',
         }
     }
     /// Teinte de l'icône de chaque outil dans la barre (repérage seulement)
@@ -69,6 +72,7 @@ impl Tool {
             Tool::Pixel => [167, 139, 250],
             Tool::Loupe => [94, 234, 212],
             Tool::Cut => [255, 107, 107],
+            Tool::Pipette => [163, 230, 53],
         }
     }
     pub fn label(self) -> &'static str {
@@ -85,6 +89,7 @@ impl Tool {
             Tool::Pixel => "Pixels",
             Tool::Loupe => "Loupe",
             Tool::Cut => "Couper",
+            Tool::Pipette => "Pipette",
         }
     }
     /// 1 : modifie les pixels (sous tout le reste), 2 : loupe, 3 : dessin par-dessus.
@@ -92,7 +97,7 @@ impl Tool {
         match self {
             Tool::Blur | Tool::Pixel => 1,
             Tool::Loupe => 2,
-            Tool::Cut => 0,
+            Tool::Cut | Tool::Pipette => 0,
             _ => 3,
         }
     }
@@ -109,6 +114,7 @@ impl Tool {
             Tool::Pixel => (6.0, 1.0, 2.0, 60.0),
             Tool::Loupe => (1.5, 0.25, 1.0, 6.0),
             Tool::Cut => (0.0, 0.0, 0.0, 0.0),
+            Tool::Pipette => (10.0, 2.0, 4.0, 24.0),
         }
     }
     pub fn size_label(self, s: f32) -> String {
@@ -125,6 +131,7 @@ impl Tool {
                 }
             }
             Tool::Cut => "glisser en travers de la bande".into(),
+            Tool::Pipette => format!("Clic : copier · loupe ×{s:.0}"),
             _ => format!("Épaisseur {s:.0}"),
         }
     }
@@ -1324,5 +1331,73 @@ pub fn fill_ir(pm: &mut PixmapMut, r: IR, c: [u8; 3]) {
         for p in d[i..i + r.w as usize * 4].chunks_exact_mut(4) {
             p.copy_from_slice(&px);
         }
+    }
+}
+
+/// Couleur d'un pixel de la capture.
+pub fn pixel_at(img: &Pixmap, p: P) -> [u8; 3] {
+    let x = (p.x.floor() as i32).clamp(0, img.width() as i32 - 1) as usize;
+    let y = (p.y.floor() as i32).clamp(0, img.height() as i32 - 1) as usize;
+    let i = (y * img.width() as usize + x) * 4;
+    let d = img.data();
+    [d[i], d[i + 1], d[i + 2]]
+}
+
+pub fn hex(c: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+}
+
+/// Pipette : grille de pixels agrandis autour du pointeur, pixel visé
+/// encadré, et la couleur en hexadécimal dessous.
+pub fn draw_eyedropper(pm: &mut PixmapMut, img: &Pixmap, p: P, zoom: f32, sf: f32, font: Option<&FontRef<'static>>) {
+    const N: i32 = 11;
+    let id = Transform::identity();
+    let cell = (zoom * sf).round().max(2.0);
+    let size = cell * N as f32;
+    let lab_h = 24.0 * sf;
+    let gap = 22.0 * sf;
+    let (pw, ph) = (pm.width() as f32, pm.height() as f32);
+    let mut x = p.x + gap;
+    let mut y = p.y + gap;
+    if x + size > pw - 4.0 * sf {
+        x = p.x - gap - size;
+    }
+    if y + size + lab_h + 6.0 * sf > ph - 4.0 * sf {
+        y = p.y - gap - size - lab_h - 6.0 * sf;
+    }
+    let (cx, cy) = (p.x.floor() as i32, p.y.floor() as i32);
+    for j in 0..N {
+        for i in 0..N {
+            let c = pixel_at(img, P { x: (cx + i - N / 2) as f32, y: (cy + j - N / 2) as f32 });
+            if let Some(r) = Rect::from_xywh(x + i as f32 * cell, y + j as f32 * cell, cell, cell) {
+                pm.fill_rect(r, &paint(c, 255), id, None);
+            }
+        }
+    }
+    // Pixel visé : liseré noir et blanc, visible sur toute couleur.
+    let k = (N / 2) as f32 * cell;
+    if let Some(r) = Rect::from_xywh(x + k, y + k, cell, cell) {
+        let path = PathBuilder::from_rect(r);
+        pm.stroke_path(&path, &paint([0, 0, 0], 220), &stroke(2.4 * sf), id, None);
+        pm.stroke_path(&path, &paint([255, 255, 255], 255), &stroke(1.0 * sf), id, None);
+    }
+    if let Some(r) = Rect::from_xywh(x, y, size, size) {
+        let path = PathBuilder::from_rect(r);
+        pm.stroke_path(&path, &paint([255, 255, 255], 230), &stroke(1.5 * sf), id, None);
+    }
+    let c = pixel_at(img, p);
+    let text = hex(c);
+    let ly = y + size + 6.0 * sf;
+    if let Some(bg) = rounded_rect(x, ly, size, lab_h, 7.0 * sf) {
+        pm.fill_path(&bg, &paint([26, 26, 32], 255), FillRule::Winding, id, None);
+        pm.stroke_path(&bg, &paint([255, 255, 255], 30), &stroke(sf), id, None);
+    }
+    if let Some(sw) = PathBuilder::from_circle(x + 13.0 * sf, ly + lab_h / 2.0, 6.0 * sf) {
+        pm.fill_path(&sw, &paint(c, 255), FillRule::Winding, id, None);
+        pm.stroke_path(&sw, &paint([255, 255, 255], 200), &stroke(sf), id, None);
+    }
+    if let Some(font) = font {
+        let fs = 12.5 * sf;
+        draw_line(pm, font, fs, x + 25.0 * sf, centered_top(font, fs, ly + lab_h / 2.0), &text, [245, 245, 247], 0.95);
     }
 }

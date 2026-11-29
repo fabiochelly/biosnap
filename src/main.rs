@@ -71,6 +71,10 @@ enum Finish {
     Copy,
     Save,
     Ocr,
+    /// Envoi de la zone (sans annotations) à Google Lens.
+    Lens,
+    /// Pipette : couleur choisie, copiée en hexadécimal.
+    Color([u8; 3]),
 }
 
 struct Imgs {
@@ -185,6 +189,8 @@ pub struct App {
     /// Redimensionnement par un coin : coin tiré et coin opposé, fixe.
     resizing: Option<(usize, P)>,
     hover_corner: Option<usize>,
+    /// Outil retenu si l'on quitte en pipette (jamais la pipette elle-même).
+    tool_before_pipette: Tool,
     /// Images source/assombrie réservées pendant l'attente de la capture.
     pub prealloc: Option<std::thread::JoinHandle<(Vec<u8>, Vec<u8>)>>,
 }
@@ -262,6 +268,8 @@ struct FrameCtx<'a> {
     cut: Option<&'a Ann>,
     /// Coin du cadre survolé ou tiré (poignée de redimensionnement).
     hot_corner: Option<usize>,
+    /// Pipette : position du pointeur et grossissement.
+    eyedrop: Option<(P, f32)>,
     loupe: Option<&'a Ann>,
     ghost: Option<(P, f32, [u8; 3], String, bool)>,
     font: Option<&'a FontRef<'static>>,
@@ -315,6 +323,9 @@ fn paint_frame(pm: &mut PixmapMut, imgs: &Imgs, c: &FrameCtx) -> Vec<([f32; 4], 
             }
             if let Some((x, row, col)) = c.ibeam {
                 draw::draw_ibeam(pm, x, row, col, sf);
+            }
+            if let Some((p, zoom)) = c.eyedrop {
+                draw::draw_eyedropper(pm, &imgs.source, p, zoom, sf, c.font_ui);
             }
             if let (Some((bar, x, y)), Some(f), Some(icons)) = (c.bar.as_ref(), c.font_ui, c.icons) {
                 return ui::draw_bar(pm, f, icons, bar, *x, *y, sf);
@@ -637,12 +648,16 @@ impl App {
             Hit::Copy => self.finish(Finish::Copy),
             Hit::Save => self.finish(Finish::Save),
             Hit::Ocr => self.finish(Finish::Ocr),
+            Hit::Lens => self.finish(Finish::Lens),
             Hit::Undo => self.undo(),
         }
     }
 
     fn select_tool(&mut self, t: Tool) {
         self.commit_text();
+        if t == Tool::Pipette && self.tool != Tool::Pipette {
+            self.tool_before_pipette = self.tool;
+        }
         if t == Tool::Highlight && self.tool == Tool::Highlight {
             self.hl_snap = !self.hl_snap;
         }
@@ -714,6 +729,8 @@ impl App {
             sel: self.canvas(true),
             cut: self.current.as_ref().filter(|c| c.tool == Tool::Cut),
             hot_corner: self.resizing.map(|(k, _)| k).or(self.hover_corner),
+            eyedrop: (self.phase == Phase::Editing && self.tool == Tool::Pipette && !self.over_bar())
+                .then(|| (self.ptr, self.size_of(Tool::Pipette))),
             loupe: self.current.as_ref().filter(|c| c.tool == Tool::Loupe),
             ghost: (self.phase == Phase::Editing
                 && self.tool == Tool::Number
@@ -936,7 +953,7 @@ impl App {
     /// Choisit l'arc-en-ciel pour l'outil visé (et la dernière annotation).
     fn set_rainbow(&mut self) {
         let tool = self.size_target().0;
-        if matches!(tool, Tool::Blur | Tool::Pixel | Tool::Loupe | Tool::Cut) {
+        if matches!(tool, Tool::Blur | Tool::Pixel | Tool::Loupe | Tool::Cut | Tool::Pipette) {
             return;
         }
         if tool == Tool::Highlight {
@@ -955,7 +972,7 @@ impl App {
 
     fn set_rgb(&mut self, c: [u8; 3]) {
         let tool = self.size_target().0;
-        if matches!(tool, Tool::Blur | Tool::Pixel | Tool::Loupe | Tool::Cut) {
+        if matches!(tool, Tool::Blur | Tool::Pixel | Tool::Loupe | Tool::Cut | Tool::Pipette) {
             return;
         }
         if tool == Tool::Highlight {
@@ -1080,10 +1097,19 @@ impl App {
             self.ptr = P { x: x0 + sw * 0.25, y: y0 + sh * 0.85 };
             self.hover_corner = Some(3);
         }
+        if std::env::var_os("BIOSNAP_DEMO_PIPETTE").is_some() {
+            self.select_tool(Tool::Pipette);
+            self.ptr = P { x: x0 + sw * 0.30, y: y0 + sh * 0.40 };
+        }
         match std::env::var("BIOSNAP_DEMO_FINISH").as_deref() {
             Ok("copy") => self.finish(Finish::Copy),
             Ok("save") => self.finish(Finish::Save),
             Ok("ocr") => self.finish(Finish::Ocr),
+            Ok("lens") => self.finish(Finish::Lens),
+            Ok("color") => {
+                let c = draw::pixel_at(&self.imgs.as_ref().unwrap().source, P { x: x0 + 10.0, y: y0 + 10.0 });
+                self.finish(Finish::Color(c));
+            }
             _ => {}
         }
         if std::env::var_os("BIOSNAP_DEMO_CUT").is_some() {
@@ -1148,7 +1174,7 @@ fn save_state(app: &App) {
         p,
         format!(
             "tool={}\ncolor={}\nrainbow={}\nhl_color={}\nhl_rainbow={}\n",
-            app.tool.key(),
+            if app.tool == Tool::Pipette { app.tool_before_pipette.key() } else { app.tool.key() },
             rgb(app.color),
             app.rainbow as u8,
             rgb(app.hl_color),
@@ -1383,6 +1409,7 @@ fn main() {
         toast_layer: false,
         resizing: None,
         hover_corner: None,
+        tool_before_pipette: Tool::Rect,
         warm_job: None,
     };
     // Noms des sorties et formats shm.
@@ -1487,7 +1514,10 @@ fn main() {
         save_state(&app);
     }
     let Some(f) = app.finish else { return };
-    let export = app.export(f == Finish::Ocr);
+    let export = match f {
+        Finish::Color(_) => None,
+        _ => app.export(matches!(f, Finish::Ocr | Finish::Lens)),
+    };
     // Masque la couche tout de suite : l'encodage se fait ensuite.
     if let Some(vp) = app.viewport.take() {
         vp.destroy();
@@ -1495,10 +1525,19 @@ fn main() {
     app.layer = None;
     let _ = eq.roundtrip(&mut app);
     app.log("couche masquée");
+    if let Finish::Color(c) = f {
+        let hx = draw::hex(c);
+        output::to_clipboard(hx.as_bytes(), "text");
+        drop(lock);
+        let body = format!("{hx} · rgb({}, {}, {})", c[0], c[1], c[2]);
+        show_toast(&mut app, &mut eq, &qh, &output, viewporter.as_ref(), "Couleur copiée", &body);
+        return;
+    }
     let Some((rgba, w, h)) = export else { return };
     let png = if f == Finish::Ocr { Vec::new() } else { output::encode_png(&rgba, w, h) };
     app.log("png encodé");
     let toast: (String, String);
+    let mut lens_file = None;
     match f {
         Finish::Copy => {
             output::to_clipboard(&png, "image/png");
@@ -1511,6 +1550,27 @@ fn main() {
             }
             Err(e) => toast = ("Échec de l'enregistrement".into(), e.to_string()),
         },
+        Finish::Lens => {
+            // Le script lens-search fait l'envoi depuis le navigateur (cookies
+            // de session) ; il recopie l'image dès son lancement.
+            let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+            let path = format!("{dir}/biosnap-lens-{}.png", std::process::id());
+            let ok = std::fs::write(&path, &png).is_ok()
+                && std::process::Command::new("lens-search")
+                    .arg("--file")
+                    .arg(&path)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .is_ok();
+            lens_file = Some(path);
+            toast = if ok {
+                ("Recherche Google Lens".into(), "ouverture dans le navigateur".into())
+            } else {
+                ("Google Lens indisponible".into(), "lens-search introuvable".into())
+            };
+        }
+        Finish::Color(_) => unreachable!(),
         Finish::Ocr => match ocr(&rgba, w, h) {
             Some(text) => {
                 output::to_clipboard(text.as_bytes(), "text");
@@ -1525,6 +1585,10 @@ fn main() {
     // relancer une capture pendant qu'il s'affiche.
     drop(lock);
     show_toast(&mut app, &mut eq, &qh, &output, viewporter.as_ref(), &toast.0, &toast.1);
+    // lens-search a recopié l'image depuis longtemps (1,2 s de toast).
+    if let Some(p) = lens_file {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// Petite carte en haut à droite, pendant 1,2 s : sans clavier ni souris,
@@ -1713,6 +1777,12 @@ impl App {
                 self.finish(Finish::Save);
             } else if ch == Some('o') {
                 self.finish(Finish::Ocr);
+            } else if ch == Some('g') {
+                self.finish(Finish::Lens);
+            } else if ch == Some('i') {
+                // Pipette directe sur tout l'écran.
+                self.enter_editing(qh, full);
+                self.select_tool(Tool::Pipette);
             }
             return;
         }
@@ -1743,6 +1813,8 @@ impl App {
             self.undo();
         } else if ch == Some('o') {
             self.finish(Finish::Ocr);
+        } else if ch == Some('g') {
+            self.finish(Finish::Lens);
         } else if ks == Keysym::Up || ks == Keysym::Right {
             self.adjust_size(1.0);
         } else if ks == Keysym::Down || ks == Keysym::Left {
@@ -1875,7 +1947,7 @@ impl App {
                         self.hover_row = row;
                         self.request_redraw(qh);
                     }
-                } else if bar_moved || (self.tool == Tool::Number && self.text.is_none()) {
+                } else if bar_moved || (matches!(self.tool, Tool::Number | Tool::Pipette) && self.text.is_none()) {
                     // Le fantôme du numéro suit le pointeur.
                     self.request_redraw(qh);
                 }
@@ -1911,6 +1983,12 @@ impl App {
                     self.on_hit(h);
                 }
                 self.request_redraw(qh);
+            }
+            (Phase::Editing, BTN_LEFT) if self.tool == Tool::Pipette => {
+                if let Some(imgs) = self.imgs.as_ref() {
+                    let c = draw::pixel_at(&imgs.source, self.ptr);
+                    self.finish(Finish::Color(c));
+                }
             }
             (Phase::Editing, BTN_LEFT) => {
                 self.commit_text();
