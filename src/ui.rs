@@ -230,10 +230,12 @@ pub struct Bar {
 // Mesures en pixels logiques.
 const H: f32 = 58.0;
 const PAD: f32 = 9.0;
-const BTN: f32 = 40.0;
-const GAP: f32 = 3.0;
+const BTN: f32 = 37.0;
+const GAP: f32 = 1.0;
 const SEP: f32 = 15.0;
 const DOT: f32 = 21.0;
+/// Pastilles de couleur : deux rangées de cinq (9 couleurs + arc-en-ciel).
+const DOT_COLS: usize = 5;
 const ICON: f32 = 21.0;
 
 pub fn icon_px(sf: f32) -> u32 {
@@ -295,7 +297,7 @@ pub fn bar_size(font: &FontRef<'static>, b: &Bar, sf: f32) -> (f32, f32) {
         + n * BTN * sf
         + (n - 1.0) * GAP * sf
         + SEP * sf
-        + (PALETTE.len() + 1) as f32 * DOT * sf
+        + DOT_COLS as f32 * DOT * sf
         + SEP * sf
         + label_width(font, b, sf)
         + SEP * sf
@@ -364,10 +366,22 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
     let ti = TOOLS.iter().position(|x| *x == target).unwrap();
     let colored = !matches!(target, Tool::Blur | Tool::Pixel | Tool::Loupe | Tool::Cut | Tool::Pipette);
     let cur = b.draw_color;
+    // Centre de la pastille i : deux rangées, l'arc-en-ciel en dernier.
+    let cell = |i: usize| -> (f32, f32, [f32; 4]) {
+        let (col, row) = ((i % DOT_COLS) as f32, (i / DOT_COLS) as f32);
+        let x0 = cx + col * DOT * sf;
+        let y0 = y + h / 2.0 + (row - 1.0) * DOT * sf;
+        (x0 + DOT * sf / 2.0, y0 + DOT * sf / 2.0, [x0, y0, DOT * sf, DOT * sf])
+    };
+    let r = 6.5 * sf;
+    let ring = |pm: &mut PixmapMut, ccx: f32, ccy: f32, selected: bool| {
+        if let Some(p) = PathBuilder::from_circle(ccx, ccy, r + 2.8 * sf) {
+            let al = if selected { 235 } else { 110 };
+            pm.stroke_path(&p, &paint([255, 255, 255], al), &Stroke { width: 1.6 * sf, ..Stroke::default() }, id, None);
+        }
+    };
     for (i, c) in PALETTE.iter().enumerate() {
-        let ccx = cx + DOT * sf / 2.0;
-        let ccy = y + h / 2.0;
-        let r = 7.0 * sf;
+        let (ccx, ccy, rect) = cell(i);
         let a = if colored { 255 } else { 70 };
         if let Some(p) = PathBuilder::from_circle(ccx, ccy, r) {
             pm.fill_path(&p, &paint(*c, a), FillRule::Winding, id, None);
@@ -376,21 +390,15 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
         let selected = colored && *c == cur && !b.rainbow;
         let hover = colored && b.hover == Some(Hit::Color(i));
         if selected || hover {
-            if let Some(p) = PathBuilder::from_circle(ccx, ccy, r + 3.0 * sf) {
-                let al = if selected { 235 } else { 110 };
-                pm.stroke_path(&p, &paint([255, 255, 255], al), &Stroke { width: 1.8 * sf, ..Stroke::default() }, id, None);
-            }
+            ring(pm, ccx, ccy, selected);
         }
         if colored {
-            hits.push(([cx, y + 8.0 * sf, DOT * sf, h - 16.0 * sf], Hit::Color(i)));
+            hits.push((rect, Hit::Color(i)));
         }
-        cx += DOT * sf;
     }
     // Dixième pastille : une roue chromatique saturée, la couleur « arc-en-ciel ».
     {
-        let ccx = cx + DOT * sf / 2.0;
-        let ccy = y + h / 2.0;
-        let r = 7.0 * sf;
+        let (ccx, ccy, rect) = cell(PALETTE.len());
         let wheel = wheel_pixmap((2.0 * r).round() as u32);
         let mut pp = tiny_skia::PixmapPaint::default();
         pp.opacity = if colored { 1.0 } else { 0.3 };
@@ -398,16 +406,13 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
         let selected = colored && b.rainbow;
         let hover = colored && b.hover == Some(Hit::Wheel);
         if selected || hover {
-            if let Some(p) = PathBuilder::from_circle(ccx, ccy, r + 3.0 * sf) {
-                let al = if selected { 235 } else { 110 };
-                pm.stroke_path(&p, &paint([255, 255, 255], al), &Stroke { width: 1.8 * sf, ..Stroke::default() }, id, None);
-            }
+            ring(pm, ccx, ccy, selected);
         }
         if colored {
-            hits.push(([cx, y + 8.0 * sf, DOT * sf, h - 16.0 * sf], Hit::Wheel));
+            hits.push((rect, Hit::Wheel));
         }
-        cx += DOT * sf;
     }
+    cx += DOT_COLS as f32 * DOT * sf;
     cx += SEP * sf / 2.0;
     sep(pm, cx);
     cx += SEP * sf / 2.0;
