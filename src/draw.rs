@@ -1152,11 +1152,26 @@ fn frame_lines(pm: &mut PixmapMut, x0: f32, y0: f32, x1: f32, y1: f32, fine: f32
     }
 }
 
-/// Variante de texture de la couronne (essais : BIOSNAP_REFLEX=0..4).
-fn reflex_style() -> u8 {
-    static S: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("BIOSNAP_REFLEX").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+/// Variante de texture de la couronne (essais : BIOSNAP_REFLEX=0..4, ou
+/// touches 0 à 4 pendant la visée).
+static REFLEX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+
+pub fn reflex_style() -> u8 {
+    use std::sync::atomic::Ordering;
+    let v = REFLEX.load(Ordering::Relaxed);
+    if v != u8::MAX {
+        return v;
+    }
+    let v = std::env::var("BIOSNAP_REFLEX").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(4);
+    REFLEX.store(v, Ordering::Relaxed);
+    v
 }
+
+pub fn set_reflex_style(v: u8) {
+    REFLEX.store(v.min(4), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub const REFLEX_NAMES: [&str; 5] = ["flou seul", "microprismes (flou)", "dépoli fin", "anneaux de Fresnel", "microprismes (net)"];
 
 fn hash2(x: i32, y: i32) -> u32 {
     let mut v = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
