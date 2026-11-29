@@ -1179,7 +1179,7 @@ fn main() {
     // Une seule capture à la fois : un second appel (PRINT deux fois) s'arrête.
     // Le verrou tombe tout seul avec le processus, même s'il plante.
     let lock_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-    let _lock = match std::fs::File::create(format!("{lock_dir}/biosnap.lock")) {
+    let lock = match std::fs::File::create(format!("{lock_dir}/biosnap.lock")) {
         Ok(f) if f.try_lock().is_ok() => Some(f),
         Ok(_) => return,
         Err(_) => None,
@@ -1384,28 +1384,36 @@ fn main() {
     let Some((rgba, w, h)) = export else { return };
     let png = if f == Finish::Ocr { Vec::new() } else { output::encode_png(&rgba, w, h) };
     app.log("png encodé");
+    let handle;
     match f {
         Finish::Copy => {
             output::to_clipboard(&png, "image/png");
-            output::toast("Image copiée", "");
+            handle = output::toast("Image copiée", "");
         }
         Finish::Save => match output::save(&png) {
             Ok(path) => {
                 output::to_clipboard(path.display().to_string().as_bytes(), "text");
-                output::toast("Enregistrée, chemin copié", &tilde(&path));
+                handle = output::toast("Enregistrée, chemin copié", &tilde(&path));
             }
-            Err(e) => output::toast("Échec de l'enregistrement", &e.to_string()),
+            Err(e) => handle = output::toast("Échec de l'enregistrement", &e.to_string()),
         },
         Finish::Ocr => match ocr(&rgba, w, h) {
             Some(text) => {
                 output::to_clipboard(text.as_bytes(), "text");
                 let preview: String = text.chars().take(90).collect();
-                output::toast("Texte copié", &preview.replace('\n', " "));
+                handle = output::toast("Texte copié", &preview.replace('\n', " "));
             }
-            None => output::toast("Aucun texte reconnu", ""),
+            None => handle = output::toast("Aucun texte reconnu", ""),
         },
     }
     app.log("terminé");
+    // Fermeture du toast au bout d'1,2 s. Le verrou est rendu avant :
+    // PRINT peut déjà relancer une capture pendant cette attente invisible.
+    drop(lock);
+    if let Some(h) = handle {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        h.close();
+    }
 }
 
 // ---------------------------------------------------------------- Wayland
