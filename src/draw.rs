@@ -441,6 +441,70 @@ pub fn blur(pm: &mut PixmapMut, r: IR, radius: usize) {
     }
 }
 
+/// Fond flouté : réduit ×F (moyenne), floute la petite image, puis la
+/// ré-agrandit en bilinéaire, réparti sur plusieurs cœurs.
+pub fn blurred_background(src: &Pixmap, radius: usize) -> Option<Pixmap> {
+    const F: usize = 4;
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    let (sw, sh) = (w.div_ceil(F), h.div_ceil(F));
+    let mut small = Pixmap::new(sw as u32, sh as u32)?;
+    {
+        let s = src.data();
+        let d = small.data_mut();
+        for y in 0..sh {
+            for x in 0..sw {
+                let mut acc = [0u32; 3];
+                let mut n = 0u32;
+                for yy in y * F..((y + 1) * F).min(h) {
+                    for xx in x * F..((x + 1) * F).min(w) {
+                        let i = (yy * w + xx) * 4;
+                        acc[0] += s[i] as u32;
+                        acc[1] += s[i + 1] as u32;
+                        acc[2] += s[i + 2] as u32;
+                        n += 1;
+                    }
+                }
+                let o = (y * sw + x) * 4;
+                d[o] = (acc[0] / n) as u8;
+                d[o + 1] = (acc[1] / n) as u8;
+                d[o + 2] = (acc[2] / n) as u8;
+                d[o + 3] = 255;
+            }
+        }
+    }
+    blur(&mut small.as_mut(), IR { x: 0, y: 0, w: sw as i32, h: sh as i32 }, radius);
+    let mut out = Pixmap::new(w as u32, h as u32)?;
+    let sd = small.data();
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let rows = h.div_ceil(threads);
+    std::thread::scope(|sc| {
+        for (k, chunk) in out.data_mut().chunks_mut(rows * w * 4).enumerate() {
+            sc.spawn(move || {
+                for (r, row) in chunk.chunks_exact_mut(w * 4).enumerate() {
+                    let y = k * rows + r;
+                    let fy = ((y as f32 + 0.5) / F as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
+                    let (y0, ty) = (fy as usize, fy.fract());
+                    let y1 = (y0 + 1).min(sh - 1);
+                    for x in 0..w {
+                        let fx = ((x as f32 + 0.5) / F as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+                        let (x0, tx) = (fx as usize, fx.fract());
+                        let x1 = (x0 + 1).min(sw - 1);
+                        let (a, b) = ((y0 * sw + x0) * 4, (y0 * sw + x1) * 4);
+                        let (c, d) = ((y1 * sw + x0) * 4, (y1 * sw + x1) * 4);
+                        for ch in 0..3 {
+                            let top = sd[a + ch] as f32 * (1.0 - tx) + sd[b + ch] as f32 * tx;
+                            let bot = sd[c + ch] as f32 * (1.0 - tx) + sd[d + ch] as f32 * tx;
+                            row[x * 4 + ch] = (top * (1.0 - ty) + bot * ty + 0.5) as u8;
+                        }
+                        row[x * 4 + 3] = 255;
+                    }
+                }
+            });
+        }
+    });
+    Some(out)
+}
+
 pub fn pixelate(pm: &mut PixmapMut, r: IR, block: usize) {
     let pw = pm.width() as usize;
     let data = pm.data_mut();
@@ -967,10 +1031,7 @@ pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32, hot: Option<usize>) {
     let (x0, y0) = (r.x as f32, r.y as f32);
     let (x1, y1) = ((r.x + r.w) as f32, (r.y + r.h) as f32);
     let fine = (0.5 * sf).max(1.0);
-    if let Some(rect) = Rect::from_ltrb(x0 - fine / 2.0, y0 - fine / 2.0, x1 + fine / 2.0, y1 + fine / 2.0) {
-        let path = PathBuilder::from_rect(rect);
-        pm.stroke_path(&path, &paint([255, 255, 255], 175), &Stroke { width: fine, ..Stroke::default() }, id, None);
-    }
+    frame_lines(pm, x0, y0, x1, y1, fine, sf);
     // Équerres posées juste à l'extérieur : elles ne mordent pas sur l'image.
     let o = 2.5 * sf;
     let th = 3.0 * sf;
@@ -989,6 +1050,171 @@ pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32, hot: Option<usize>) {
         if let Some(path) = pb.finish() {
             pm.stroke_path(&path, &paint([255, 255, 255], 250), &stroke(w), id, None);
         }
+    }
+}
+
+/// Style des côtés du cadre (essais : BIOSNAP_FRAME=0..5).
+pub fn frame_style() -> u8 {
+    static S: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("BIOSNAP_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(6))
+}
+
+/// Remplit un côté (rectangle fin) d'un dégradé le long de (a → b).
+fn grad_edge(pm: &mut PixmapMut, r: Rect, a: (f32, f32), b: (f32, f32), stops: &[(f32, [u8; 3], u8)]) {
+    let st = stops
+        .iter()
+        .map(|(t, c, al)| tiny_skia::GradientStop::new(*t, Color::from_rgba8(c[0], c[1], c[2], *al)))
+        .collect();
+    let Some(sh) = tiny_skia::LinearGradient::new(
+        tiny_skia::Point::from_xy(a.0, a.1),
+        tiny_skia::Point::from_xy(b.0, b.1),
+        st,
+        tiny_skia::SpreadMode::Pad,
+        Transform::identity(),
+    ) else {
+        return;
+    };
+    let mut p = Paint::default();
+    p.shader = sh;
+    p.anti_alias = true;
+    pm.fill_rect(r, &p, Transform::identity(), None);
+}
+
+/// Les quatre côtés du cadre de sélection.
+fn frame_lines(pm: &mut PixmapMut, x0: f32, y0: f32, x1: f32, y1: f32, fine: f32, sf: f32) {
+    let id = Transform::identity();
+    let outline = |pm: &mut PixmapMut, off: f32, w: f32, c: [u8; 3], a: u8, dash: Option<(f32, f32)>| {
+        if let Some(rect) = Rect::from_ltrb(x0 - off, y0 - off, x1 + off, y1 + off) {
+            let path = PathBuilder::from_rect(rect);
+            let mut st = Stroke { width: w, ..Stroke::default() };
+            if let Some((on, offd)) = dash {
+                st.dash = tiny_skia::StrokeDash::new(vec![on, offd], 0.0);
+            }
+            pm.stroke_path(&path, &paint(c, a), &st, id, None);
+        }
+    };
+    let h = fine / 2.0;
+    // Côtés en rectangles fins : haut, bas, gauche, droite.
+    let edges = [
+        (Rect::from_ltrb(x0 - fine, y0 - fine, x1 + fine, y0), (x0, y0), (x1, y0)),
+        (Rect::from_ltrb(x0 - fine, y1, x1 + fine, y1 + fine), (x0, y1), (x1, y1)),
+        (Rect::from_ltrb(x0 - fine, y0, x0, y1), (x0, y0), (x0, y1)),
+        (Rect::from_ltrb(x1, y0, x1 + fine, y1), (x1, y0), (x1, y1)),
+    ];
+    match frame_style() {
+        // Dégradé : vif près des équerres, discret au milieu des côtés.
+        1 => {
+            for (r, a, b) in edges {
+                if let Some(r) = r {
+                    let w = [255, 255, 255];
+                    grad_edge(pm, r, a, b, &[(0.0, w, 235), (0.5, w, 70), (1.0, w, 235)]);
+                }
+            }
+        }
+        // Double filet : sombre dehors, blanc dedans, lisible sur tout fond.
+        2 => {
+            outline(pm, fine + h, fine, [0, 0, 0], 150, None);
+            outline(pm, h, fine, [255, 255, 255], 220, None);
+        }
+        // Pointillés fins, sur un filet sombre.
+        3 => {
+            outline(pm, h, fine, [0, 0, 0], 120, None);
+            outline(pm, h, fine, [255, 255, 255], 230, Some((6.0 * sf, 4.0 * sf)));
+        }
+        // Filet simple + poignées au milieu de chaque côté.
+        4 => {
+            outline(pm, h, fine, [255, 255, 255], 175, None);
+            let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let (l, t) = (16.0 * sf, 4.0 * sf);
+            for (cx, cy, horiz) in [(mx, y0, true), (mx, y1, true), (x0, my, false), (x1, my, false)] {
+                let (w, hh) = if horiz { (l, t) } else { (t, l) };
+                if let Some(p) = rounded_rect(cx - w / 2.0, cy - hh / 2.0, w, hh, t / 2.0) {
+                    pm.fill_path(&p, &paint([255, 255, 255], 245), FillRule::Winding, id, None);
+                    pm.stroke_path(&p, &paint([0, 0, 0], 90), &Stroke { width: sf * 0.6, ..Stroke::default() }, id, None);
+                }
+            }
+        }
+        // Dégradé aux couleurs de l'icône : violet → rose.
+        5 => {
+            // Haut-gauche violet, bas-droit rose, mauve aux deux autres coins.
+            let (v, m, r) = ([124, 92, 255], [190, 84, 205], [255, 77, 141]);
+            for (k, (rc, a, b)) in edges.into_iter().enumerate() {
+                if let Some(rc) = rc {
+                    let (c0, c1) = if k == 0 || k == 2 { (v, m) } else { (m, r) };
+                    grad_edge(pm, rc, a, b, &[(0.0, c0, 240), (1.0, c1, 240)]);
+                }
+            }
+        }
+        // Fond flou : le passage du net au flou dessine seul le bord.
+        6 => outline(pm, h, fine, [255, 255, 255], 150, None),
+        _ => outline(pm, h, fine, [255, 255, 255], 175, None),
+    }
+}
+
+/// Visée reflex au centre de la sélection : couronne dépolie (microprismes,
+/// floue) autour d'un stigmomètre net coupé en deux demi-disques décalés.
+pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
+    let rr = (52.0 * sf).min(r.w.min(r.h) as f32 / 4.0);
+    if rr < 18.0 * sf {
+        return;
+    }
+    let ri = rr * 0.6;
+    let (cx, cy) = (r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0);
+    let n = (2.0 * rr).ceil() as i32 + 2;
+    let (x0, y0) = ((cx - rr).floor() as i32 - 1, (cy - rr).floor() as i32 - 1);
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    if x0 < 0 || y0 < 0 || x0 + n > pw || y0 + n > ph {
+        return;
+    }
+    let Some(mut tmp) = Pixmap::new(n as u32, n as u32) else { return };
+    {
+        let src = pm.data_mut();
+        let d = tmp.data_mut();
+        for y in 0..n {
+            let s0 = (((y0 + y) * pw + x0) * 4) as usize;
+            d[(y * n * 4) as usize..((y + 1) * n * 4) as usize].copy_from_slice(&src[s0..s0 + (n * 4) as usize]);
+        }
+    }
+    let sharp = tmp.clone();
+    blur(&mut tmp.as_mut(), IR { x: 0, y: 0, w: n, h: n }, (5.0 * sf) as usize);
+    // Décalage horizontal des deux demi-disques (image « non mise au point »).
+    let shift = (3.0 * sf).round() as i32;
+    let (b, sh) = (tmp.data(), sharp.data());
+    let dst = pm.data_mut();
+    let (lcx, lcy) = (cx - x0 as f32, cy - y0 as f32);
+    for y in 0..n {
+        for x in 0..n {
+            let (dx, dy) = (x as f32 + 0.5 - lcx, y as f32 + 0.5 - lcy);
+            let d = (dx * dx + dy * dy).sqrt();
+            let o = (((y0 + y) * pw + x0 + x) * 4) as usize;
+            if d <= rr + 0.5 && d >= ri - 0.5 {
+                // Couronne floue, bords adoucis.
+                let a = ((rr + 0.5 - d).min(d - ri + 0.5)).clamp(0.0, 1.0);
+                let i = ((y * n + x) * 4) as usize;
+                for k in 0..3 {
+                    dst[o + k] = (b[i + k] as f32 * a + dst[o + k] as f32 * (1.0 - a)) as u8;
+                }
+            } else if d < ri - 0.5 {
+                let sx = if dy < 0.0 { x - shift } else { x + shift };
+                if sx >= 0 && sx < n {
+                    let i = ((y * n + sx) * 4) as usize;
+                    dst[o..o + 3].copy_from_slice(&sh[i..i + 3]);
+                }
+            }
+        }
+    }
+    let id = Transform::identity();
+    let thin = Stroke { width: (0.6 * sf).max(1.0), ..Stroke::default() };
+    for (rad, al) in [(rr, 110u8), (ri, 150)] {
+        if let Some(p) = PathBuilder::from_circle(cx, cy, rad) {
+            pm.stroke_path(&p, &paint([255, 255, 255], al), &thin, id, None);
+        }
+    }
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx - ri, cy);
+    pb.line_to(cx + ri, cy);
+    if let Some(p) = pb.finish() {
+        pm.stroke_path(&p, &paint([255, 255, 255], 120), &thin, id, None);
     }
 }
 

@@ -50,7 +50,7 @@ use tiny_skia::{IntSize, Pixmap, PixmapMut};
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
     globals::registry_queue_init,
-    protocol::{wl_buffer, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_subsurface, wl_surface},
+    protocol::{wl_buffer, wl_callback, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_subsurface, wl_surface},
 };
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 
@@ -181,6 +181,8 @@ pub struct App {
     demo: bool,
     first_frame: bool,
     conn: Connection,
+    /// Fond flouté calculé en arrière-plan, reçu à la fin du calcul.
+    bg_blur: Option<std::sync::mpsc::Receiver<Pixmap>>,
     dim: Option<Dim>,
     dim_shown: bool,
     /// Second nom (XRGB, opaque) du tampon capturé, attaché tel quel à l'écran.
@@ -290,6 +292,7 @@ fn paint_frame(pm: &mut PixmapMut, imgs: &Imgs, c: &FrameCtx) -> Vec<([f32; 4], 
         Phase::Selecting => {
             if let Some(r) = c.hover {
                 copy_rect(imgs.source.data(), pm.data_mut(), width, r);
+                draw::draw_reflex(pm, r, sf);
                 draw::stroke_rect(pm, r, sf, None);
                 if c.dragging {
                     if let Some(f) = c.font_ui {
@@ -400,6 +403,24 @@ impl App {
             work: None,
             frame: None,
         });
+        if draw::frame_style() == 6 {
+            // Le fond flou (~80 ms) se calcule à côté : l'image assombrie
+            // nette s'affiche d'abord, puis le flou la remplace.
+            if let Some(imgs) = self.imgs.as_ref() {
+                let dimmed = imgs.dimmed.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.bg_blur = Some(rx);
+                let (conn, qh) = (self.conn.clone(), qh.clone());
+                std::thread::spawn(move || {
+                    if let Some(b) = draw::blurred_background(&dimmed, 3) {
+                        let _ = tx.send(b);
+                        // Réveille la boucle principale.
+                        conn.display().sync(&qh, ());
+                        let _ = conn.flush();
+                    }
+                });
+            }
+        }
         self.w = w;
         self.h = h;
         self.phase = Phase::Selecting;
@@ -430,7 +451,15 @@ impl App {
             })
             .collect();
         if self.demo && self.phase == Phase::Selecting {
-            self.setup_demo();
+            if std::env::var_os("BIOSNAP_DEMO_SELECT").is_some() {
+                // Démo de la visée : un glissé figé en cours.
+                let (w, h) = (self.w as f32, self.h as f32);
+                self.press_at = P { x: w * 0.2, y: h * 0.15 };
+                self.ptr = P { x: w * 0.62, y: h * 0.7 };
+                self.dragging = true;
+            } else {
+                self.setup_demo();
+            }
         }
     }
 
@@ -1402,6 +1431,7 @@ fn main() {
         first_frame: true,
         prealloc: None,
         conn: conn.clone(),
+        bg_blur: None,
         dim: None,
         dim_shown: false,
         alias: None,
@@ -2108,6 +2138,18 @@ delegate_subcompositor!(App);
 impl Dispatch<WpSinglePixelBufferManagerV1, ()> for App {
     fn event(_: &mut Self, _: &WpSinglePixelBufferManagerV1, _: <WpSinglePixelBufferManagerV1 as wayland_client::Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
+impl Dispatch<wl_callback::WlCallback, ()> for App {
+    fn event(app: &mut Self, _: &wl_callback::WlCallback, _: wl_callback::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        let Some(b) = app.bg_blur.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        app.bg_blur = None;
+        if let Some(imgs) = app.imgs.as_mut() {
+            imgs.dimmed = b;
+        }
+        app.log("fond flou prêt");
+        app.request_redraw(qh);
+    }
+}
+
 impl Dispatch<wl_buffer::WlBuffer, ()> for App {
     fn event(_: &mut Self, _: &wl_buffer::WlBuffer, _: wl_buffer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
