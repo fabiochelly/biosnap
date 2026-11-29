@@ -1034,7 +1034,7 @@ pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32, hot: Option<usize>) {
     frame_lines(pm, x0, y0, x1, y1, fine, sf);
     // Équerres posées juste à l'extérieur : elles ne mordent pas sur l'image.
     let o = 2.5 * sf;
-    let th = 3.0 * sf;
+    let th = 2.2 * sf;
     let l = (22.0 * sf).min((x1 - x0) / 3.0 + o).min((y1 - y0) / 3.0 + o).max(6.0 * sf);
     let (ax0, ay0, ax1, ay1) = (x0 - o, y0 - o, x1 + o, y1 + o);
     // Ordre des coins : haut-gauche, haut-droit, bas-gauche, bas-droit.
@@ -1048,8 +1048,7 @@ pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32, hot: Option<usize>) {
         pb.line_to(cx, cy);
         pb.line_to(cx + sx * len, cy);
         if let Some(path) = pb.finish() {
-            // Semi-transparents ; le coin survolé redevient franc.
-            let al = if hot == Some(k) { 235 } else { 165 };
+            let al = 250;
             pm.stroke_path(&path, &paint([255, 255, 255], al), &stroke(w), id, None);
         }
     }
@@ -1148,7 +1147,7 @@ fn frame_lines(pm: &mut PixmapMut, x0: f32, y0: f32, x1: f32, y1: f32, fine: f32
             }
         }
         // Fond flou : le passage du net au flou dessine seul le bord.
-        6 => outline(pm, h, fine, [255, 255, 255], 95, None),
+        6 => outline(pm, h, fine, [255, 255, 255], 65, None),
         _ => outline(pm, h, fine, [255, 255, 255], 175, None),
     }
 }
