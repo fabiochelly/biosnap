@@ -273,8 +273,10 @@ fn stroke_shadowed(pm: &mut PixmapMut, path: &Path, c: [u8; 3], w: f32, _sf: f32
 /// Répartition des teintes de l'arc-en-ciel sur une annotation.
 #[derive(Clone, Copy)]
 pub enum HueMap {
-    /// Tour complet autour d'un centre (formes fermées).
-    Angle(f32, f32),
+    /// Tour complet d'une forme fermée : centre et demi-axes. L'angle est
+    /// normalisé par les demi-axes : sur une ellipse allongée, les teintes se
+    /// répartissent le long du tracé et non vues depuis le centre.
+    Angle(f32, f32, f32, f32),
     /// Le long d'un axe : origine, direction unitaire, longueur (traits).
     Axis(f32, f32, f32, f32, f32),
 }
@@ -285,12 +287,18 @@ impl HueMap {
         let len = (dx * dx + dy * dy).sqrt().max(1.0);
         HueMap::Axis(a.x, a.y, dx / len, dy / len, len)
     }
-    fn hue(self, x: f32, y: f32) -> f32 {
+    /// Position dans l'arc-en-ciel (0 à 1) d'un pixel.
+    fn t(self, x: f32, y: f32) -> f32 {
         match self {
-            HueMap::Angle(cx, cy) => (y - cy).atan2(x - cx).to_degrees() + 90.0,
-            // 300° seulement : le rouge du départ ne revient pas à l'arrivée.
-            HueMap::Axis(ox, oy, ux, uy, len) => ((x - ox) * ux + (y - oy) * uy).clamp(0.0, len) / len * 300.0,
+            HueMap::Angle(cx, cy, rx, ry) => {
+                let a = ((y - cy) / ry.max(1.0)).atan2((x - cx) / rx.max(1.0)).to_degrees() + 90.0;
+                (a / 360.0).rem_euclid(1.0)
+            }
+            HueMap::Axis(ox, oy, ux, uy, len) => ((x - ox) * ux + (y - oy) * uy).clamp(0.0, len) / len,
         }
+    }
+    fn closed(self) -> bool {
+        matches!(self, HueMap::Angle(..))
     }
 }
 
@@ -315,7 +323,7 @@ pub fn rainbow_fill(pm: &mut PixmapMut, path: &Path, m: HueMap, alpha: f32) {
             if cov == 0 || px < 0 || px >= pw {
                 continue;
             }
-            let c = crate::ui::hsv(m.hue(px as f32 + 0.5, py as f32 + 0.5), 1.0, 1.0);
+            let c = crate::ui::rainbow(m.t(px as f32 + 0.5, py as f32 + 0.5), m.closed());
             let a = cov as f32 / 255.0 * alpha;
             let i = ((py * pw + px) * 4) as usize;
             for k in 0..3 {
@@ -589,7 +597,7 @@ pub fn draw_number_ghost(pm: &mut PixmapMut, c: P, diam: f32, color: [u8; 3], te
     let r = diam / 2.0;
     if let Some(p) = PathBuilder::from_circle(c.x, c.y, r) {
         if rainbow {
-            rainbow_fill(pm, &p, HueMap::Angle(c.x, c.y), 0.65);
+            rainbow_fill(pm, &p, HueMap::Angle(c.x, c.y, r, r), 0.65);
         } else {
             pm.fill_path(&p, &paint(color, 165), FillRule::Winding, id, None);
         }
@@ -634,13 +642,13 @@ pub fn draw_ann(pm: &mut PixmapMut, ann: &Ann, sf: f32, font: Option<&FontRef<'s
             let (x0, y0, x1, y1) = ann.bbox();
             if let Some(r) = Rect::from_ltrb(x0, y0, x1, y1) {
                 let path = PathBuilder::from_rect(r);
-                stroke_ann(pm, &path, ann, t, HueMap::Angle((x0 + x1) / 2.0, (y0 + y1) / 2.0), sf);
+                stroke_ann(pm, &path, ann, t, HueMap::Angle((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0), sf);
             }
         }
         Tool::Ellipse => {
             let (x0, y0, x1, y1) = ann.bbox();
             if let Some(path) = oval(x0, y0, x1, y1) {
-                stroke_ann(pm, &path, ann, t, HueMap::Angle((x0 + x1) / 2.0, (y0 + y1) / 2.0), sf);
+                stroke_ann(pm, &path, ann, t, HueMap::Angle((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0), sf);
             }
         }
         Tool::Line => {
@@ -672,7 +680,7 @@ pub fn draw_ann(pm: &mut PixmapMut, ann: &Ann, sf: f32, font: Option<&FontRef<'s
                 let diag = (bb.width().powi(2) + bb.height().powi(2)).sqrt();
                 let gap = ((l.x - p[0].x).powi(2) + (l.y - p[0].y).powi(2)).sqrt();
                 let m = if gap < diag * 0.3 {
-                    HueMap::Angle(bb.left() + bb.width() / 2.0, bb.top() + bb.height() / 2.0)
+                    HueMap::Angle(bb.left() + bb.width() / 2.0, bb.top() + bb.height() / 2.0, bb.width() / 2.0, bb.height() / 2.0)
                 } else {
                     HueMap::axis(p[0], l)
                 };
@@ -729,7 +737,7 @@ pub fn draw_ann(pm: &mut PixmapMut, ann: &Ann, sf: f32, font: Option<&FontRef<'s
             let id = Transform::identity();
             if let Some(c) = PathBuilder::from_circle(cx, cy, r) {
                 if ann.rainbow {
-                    rainbow_fill(pm, &c, HueMap::Angle(cx, cy), 1.0);
+                    rainbow_fill(pm, &c, HueMap::Angle(cx, cy, r, r), 1.0);
                 } else {
                     pm.fill_path(&c, &paint(ann.color, 255), FillRule::Winding, id, None);
                 }
@@ -944,8 +952,8 @@ fn draw_text_ann(pm: &mut PixmapMut, font: &FontRef<'static>, ann: &Ann, size: f
             let mut x = ann.a.x;
             for ch in line.chars() {
                 let s = ch.to_string();
-                let hue = (x - ann.a.x) / total * 300.0;
-                x += draw_line(pm, font, size, x, y, &s, crate::ui::hsv(hue, 1.0, 1.0), 1.0);
+                let t = (x - ann.a.x) / total;
+                x += draw_line(pm, font, size, x, y, &s, crate::ui::rainbow(t, false), 1.0);
             }
         } else {
             draw_line(pm, font, size, ann.a.x, y, line, c, 1.0);

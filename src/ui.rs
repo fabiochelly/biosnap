@@ -486,6 +486,24 @@ pub fn draw_hint(pm: &mut PixmapMut, font: &FontRef<'static>, icons: Option<&Ico
     }
 }
 
+/// Repères de l'arc-en-ciel, en degrés de teinte : rouge, orange, jaune,
+/// vert, cyan, bleu, violet, magenta, puis retour au rouge. Chaque intervalle
+/// reçoit la même part : à angles égaux (roue TSV brute), le vert et le
+/// violet paraissent bien plus étendus que le rouge, l'orange et le jaune.
+const RAINBOW: [f32; 9] = [0.0, 28.0, 54.0, 120.0, 182.0, 222.0, 268.0, 312.0, 360.0];
+
+/// Couleur saturée à la position `t` (0 à 1) de l'arc-en-ciel. `closed` :
+/// tour complet (formes fermées) ; sinon du rouge au violet, sans revenir
+/// au rouge (traits ouverts).
+pub fn rainbow(t: f32, closed: bool) -> [u8; 3] {
+    let stops: &[f32] = if closed { &RAINBOW } else { &RAINBOW[..7] };
+    let n = (stops.len() - 1) as f32;
+    let x = t.clamp(0.0, 0.99999) * n;
+    let i = x as usize;
+    let h = stops[i] + (stops[i + 1] - stops[i]) * (x - i as f32);
+    hsv(h, 1.0, 1.0)
+}
+
 /// Teinte (0-360), saturation et valeur (0-1) vers RVB.
 pub fn hsv(h: f32, s: f32, v: f32) -> [u8; 3] {
     let c = v * s;
@@ -524,7 +542,7 @@ fn wheel_pixmap(d: u32) -> std::sync::Arc<Pixmap> {
                 if cov <= 0.0 {
                     continue;
                 }
-                let c = hsv(dy.atan2(dx).to_degrees() + 90.0, 1.0, 1.0);
+                let c = rainbow(((dy.atan2(dx).to_degrees() + 90.0) / 360.0).rem_euclid(1.0), true);
                 let i = ((y * d + x) * 4) as usize;
                 // Prémultiplié.
                 data[i] = (c[0] as f32 * cov) as u8;
