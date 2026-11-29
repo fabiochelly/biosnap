@@ -297,7 +297,7 @@ fn paint_frame(pm: &mut PixmapMut, imgs: &Imgs, c: &FrameCtx) -> Vec<([f32; 4], 
                 if let Some(f) = c.font_ui {
                     // Essais : nom de la texture de la visée en cours.
                     let k = draw::reflex_style();
-                    let label = format!("{k} · {} (touches 0 à 4)", draw::REFLEX_NAMES[k as usize]);
+                    let label = format!("{k} · {} (touches 0 à 5)", draw::REFLEX_NAMES[k as usize]);
                     draw::label_at(pm, f, sf, r.x as f32, (r.y + r.h) as f32 + 6.0 * sf, &label);
                 }
                 if c.dragging {
@@ -1819,9 +1819,9 @@ impl App {
                 self.enter_editing(qh, full);
                 self.select_tool(Tool::Pipette);
             } else if let Some(v) = match ev.raw_code {
-                // Essais : texture de la visée, touches 0 à 4 (code physique).
+                // Essais : texture de la visée, touches 0 à 5 (code physique).
                 11 => Some(0),
-                2..=5 => Some(ev.raw_code as u8 - 1),
+                2..=6 => Some(ev.raw_code as u8 - 1),
                 _ => None,
             } {
                 draw::set_reflex_style(v);
