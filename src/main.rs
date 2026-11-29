@@ -649,7 +649,6 @@ impl App {
             Hit::Save => self.finish(Finish::Save),
             Hit::Ocr => self.finish(Finish::Ocr),
             Hit::Lens => self.finish(Finish::Lens),
-            Hit::Undo => self.undo(),
         }
     }
 

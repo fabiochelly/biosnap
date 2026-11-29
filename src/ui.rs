@@ -8,7 +8,7 @@ use tiny_skia::{
     Transform,
 };
 
-const ICONS: [(&str, &str); 23] = [
+const ICONS: [(&str, &str); 22] = [
     ("rect", include_str!("../assets/icons/rect.svg")),
     ("ellipse", include_str!("../assets/icons/ellipse.svg")),
     ("arrow", include_str!("../assets/icons/arrow.svg")),
@@ -24,7 +24,6 @@ const ICONS: [(&str, &str); 23] = [
     ("copy", include_str!("../assets/icons/copy.svg")),
     ("save", include_str!("../assets/icons/save.svg")),
     ("ocr", include_str!("../assets/icons/ocr.svg")),
-    ("undo", include_str!("../assets/icons/undo.svg")),
     ("pipette", include_str!("../assets/icons/pipette.svg")),
     ("lens", include_str!("../assets/icons/lens.svg")),
     ("hint-drag", include_str!("../assets/icons/hint-drag.svg")),
@@ -243,7 +242,6 @@ pub enum Hit {
     Save,
     Ocr,
     Lens,
-    Undo,
     /// La roue chromatique de la palette : couleur arc-en-ciel.
     Wheel,
 }
@@ -341,8 +339,8 @@ pub fn bar_size(font: &FontRef<'static>, b: &Bar, sf: f32) -> (f32, f32) {
         + SEP * sf
         + label_width(font, b, sf)
         + SEP * sf
-        + 5.0 * BTN * sf
-        + 4.0 * GAP * sf;
+        + 2.0 * BTN * sf
+        + GAP * sf;
     (w, H * sf)
 }
 
@@ -353,7 +351,6 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
     let id = Transform::identity();
     let mut hits = Vec::new();
     let btn = BTN * sf;
-    let by = y + (h - btn) / 2.0;
     let mut cx = x + PAD * sf;
 
     let sep = |pm: &mut PixmapMut, cx: f32| {
@@ -486,18 +483,22 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
 
     // Actions.
     let white = [245, 245, 247];
-    for (name, hit, key, tint) in [
+    for (i, (name, hit, key, tint)) in [
         ("copy", Hit::Copy, "↵", [91, 124, 255]),
         ("save", Hit::Save, "S", white),
         ("ocr", Hit::Ocr, "O", white),
         ("lens", Hit::Lens, "G", white),
-        ("undo", Hit::Undo, "^Z", white),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Grille 2 × 2, alignée sur les rangées d'outils.
+        let ax = cx + (i % 2) as f32 * (btn + GAP * sf);
+        let ay = ty0 + (i / 2) as f32 * (btn + GAP * sf);
         let hover = b.hover == Some(hit);
         // Copier est l'action principale : toujours mise en avant.
-        button(pm, cx, by, name, tint, hit == Hit::Copy, hover, key);
-        hits.push(([cx, by, btn, btn], hit));
-        cx += btn + GAP * sf;
+        button(pm, ax, ay, name, tint, hit == Hit::Copy, hover, key);
+        hits.push(([ax, ay, btn, btn], hit));
     }
     hits
 }

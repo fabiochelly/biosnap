@@ -1,6 +1,6 @@
 Plusieurs icônes de ce dossier reprennent des tracés de Lucide
 (https://lucide.dev) : pen, highlight, blur, loupe, cut, copy, save, ocr,
-undo, hint-copy, pipette, lens. Lucide est distribuée sous la licence ISC ci-dessous.
+hint-copy, pipette. Lucide est distribuée sous la licence ISC ci-dessous.
 
 ISC License
 
