@@ -341,6 +341,7 @@ impl App {
         };
         let slot = cap.slot();
         let surf = layer.wl_surface().clone();
+        // Second nom du tampon capturé, en XRGB (opaque), attaché tel quel.
         let Ok(alias) =
             self.pool.create_buffer_in(&slot, w as i32, h as i32, stride as i32, wl_shm::Format::Xrgb8888)
         else {
