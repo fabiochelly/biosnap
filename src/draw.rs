@@ -1048,7 +1048,9 @@ pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32, hot: Option<usize>) {
         pb.line_to(cx, cy);
         pb.line_to(cx + sx * len, cy);
         if let Some(path) = pb.finish() {
-            pm.stroke_path(&path, &paint([255, 255, 255], 250), &stroke(w), id, None);
+            // Semi-transparents ; le coin survolé redevient franc.
+            let al = if hot == Some(k) { 235 } else { 165 };
+            pm.stroke_path(&path, &paint([255, 255, 255], al), &stroke(w), id, None);
         }
     }
 }
@@ -1146,7 +1148,7 @@ fn frame_lines(pm: &mut PixmapMut, x0: f32, y0: f32, x1: f32, y1: f32, fine: f32
             }
         }
         // Fond flou : le passage du net au flou dessine seul le bord.
-        6 => outline(pm, h, fine, [255, 255, 255], 150, None),
+        6 => outline(pm, h, fine, [255, 255, 255], 95, None),
         _ => outline(pm, h, fine, [255, 255, 255], 175, None),
     }
 }
@@ -1177,8 +1179,18 @@ pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
     }
     let sharp = tmp.clone();
     blur(&mut tmp.as_mut(), IR { x: 0, y: 0, w: n, h: n }, (5.0 * sf) as usize);
-    // Décalage horizontal des deux demi-disques (image « non mise au point »).
-    let shift = (3.0 * sf).round() as i32;
+    // Givre : grain fin pseudo-aléatoire plus une trame de microprismes,
+    // fixes par rapport au cercle.
+    let grain = |x: i32, y: i32| -> f32 {
+        let mut v = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
+        v ^= v >> 15;
+        v = v.wrapping_mul(0x2C1B_3C6D);
+        v ^= v >> 12;
+        let noise = (v & 0xFF) as f32 / 255.0 - 0.5;
+        let cell = (2.0 * sf).max(2.0) as i32;
+        let prism = if ((x / cell) + (y / cell)) % 2 == 0 { 1.0 } else { -1.0 };
+        noise * 26.0 + prism * 7.0
+    };
     let (b, sh) = (tmp.data(), sharp.data());
     let dst = pm.data_mut();
     let (lcx, lcy) = (cx - x0 as f32, cy - y0 as f32);
@@ -1186,20 +1198,25 @@ pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
         for x in 0..n {
             let (dx, dy) = (x as f32 + 0.5 - lcx, y as f32 + 0.5 - lcy);
             let d = (dx * dx + dy * dy).sqrt();
+            if d > rr + 0.5 {
+                continue;
+            }
             let o = (((y0 + y) * pw + x0 + x) * 4) as usize;
-            if d <= rr + 0.5 && d >= ri - 0.5 {
-                // Couronne floue, bords adoucis.
-                let a = ((rr + 0.5 - d).min(d - ri + 0.5)).clamp(0.0, 1.0);
-                let i = ((y * n + x) * 4) as usize;
-                for k in 0..3 {
-                    dst[o + k] = (b[i + k] as f32 * a + dst[o + k] as f32 * (1.0 - a)) as u8;
-                }
-            } else if d < ri - 0.5 {
-                let sx = if dy < 0.0 { x - shift } else { x + shift };
-                if sx >= 0 && sx < n {
-                    let i = ((y * n + sx) * 4) as usize;
-                    dst[o..o + 3].copy_from_slice(&sh[i..i + 3]);
-                }
+            let i = ((y * n + x) * 4) as usize;
+            // Moitié haute du disque central : nette. Couronne et moitié
+            // basse : dépolies, floues et texturées.
+            let in_disk = d < ri;
+            let frosted = !in_disk || dy >= 0.0;
+            if !frosted {
+                dst[o..o + 3].copy_from_slice(&sh[i..i + 3]);
+                continue;
+            }
+            // Bord extérieur adouci.
+            let a = (rr + 0.5 - d).clamp(0.0, 1.0);
+            let g = grain(x, y);
+            for k in 0..3 {
+                let v = (b[i + k] as f32 + 10.0 + g).clamp(0.0, 255.0);
+                dst[o + k] = (v * a + dst[o + k] as f32 * (1.0 - a)) as u8;
             }
         }
     }
