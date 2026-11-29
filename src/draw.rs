@@ -441,68 +441,96 @@ pub fn blur(pm: &mut PixmapMut, r: IR, radius: usize) {
     }
 }
 
-/// Fond flouté : réduit ×F (moyenne), floute la petite image, puis la
-/// ré-agrandit en bilinéaire, réparti sur plusieurs cœurs.
-pub fn blurred_background(src: &Pixmap, radius: usize) -> Option<Pixmap> {
-    const F: usize = 4;
+/// Facteur de réduction du fond flou.
+const F: usize = 8;
+
+/// Fond flouté, étape 1 : réduction ×8 (moyenne), sur plusieurs cœurs.
+/// Rapide (~3 ms) : se fait sur place, sans copier la photo.
+pub fn downscale(src: &Pixmap) -> Option<Pixmap> {
     let (w, h) = (src.width() as usize, src.height() as usize);
     let (sw, sh) = (w.div_ceil(F), h.div_ceil(F));
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     let mut small = Pixmap::new(sw as u32, sh as u32)?;
     {
         let s = src.data();
-        let d = small.data_mut();
-        for y in 0..sh {
-            for x in 0..sw {
-                let mut acc = [0u32; 3];
-                let mut n = 0u32;
-                for yy in y * F..((y + 1) * F).min(h) {
-                    for xx in x * F..((x + 1) * F).min(w) {
-                        let i = (yy * w + xx) * 4;
-                        acc[0] += s[i] as u32;
-                        acc[1] += s[i + 1] as u32;
-                        acc[2] += s[i + 2] as u32;
-                        n += 1;
+        let rows = sh.div_ceil(threads);
+        std::thread::scope(|sc| {
+            for (k, chunk) in small.data_mut().chunks_mut(rows * sw * 4).enumerate() {
+                sc.spawn(move || {
+                    for (r, row) in chunk.chunks_exact_mut(sw * 4).enumerate() {
+                        let y = k * rows + r;
+                        let (ya, yb) = (y * F, ((y + 1) * F).min(h));
+                        for x in 0..sw {
+                            let (xa, xb) = (x * F, ((x + 1) * F).min(w));
+                            let mut acc = [0u32; 3];
+                            for yy in ya..yb {
+                                let line = &s[(yy * w + xa) * 4..(yy * w + xb) * 4];
+                                for p in line.chunks_exact(4) {
+                                    acc[0] += p[0] as u32;
+                                    acc[1] += p[1] as u32;
+                                    acc[2] += p[2] as u32;
+                                }
+                            }
+                            let n = ((yb - ya) * (xb - xa)) as u32;
+                            let o = x * 4;
+                            row[o] = (acc[0] / n) as u8;
+                            row[o + 1] = (acc[1] / n) as u8;
+                            row[o + 2] = (acc[2] / n) as u8;
+                            row[o + 3] = 255;
+                        }
                     }
-                }
-                let o = (y * sw + x) * 4;
-                d[o] = (acc[0] / n) as u8;
-                d[o + 1] = (acc[1] / n) as u8;
-                d[o + 2] = (acc[2] / n) as u8;
-                d[o + 3] = 255;
+                });
             }
-        }
+        });
     }
+    Some(small)
+}
+
+/// Fond flouté, étape 2 (dans un fil à part) : floute la petite image puis
+/// la ré-agrandit en bilinéaire, en entiers. Rend la photo floue et sa
+/// version assombrie, écrites dans la même passe.
+pub fn blur_upscale(mut small: Pixmap, w: usize, h: usize, radius: usize) -> Option<(Pixmap, Pixmap)> {
+    let (sw, sh) = (small.width() as usize, small.height() as usize);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     blur(&mut small.as_mut(), IR { x: 0, y: 0, w: sw as i32, h: sh as i32 }, radius);
     let mut out = Pixmap::new(w as u32, h as u32)?;
+    let mut dim = Pixmap::new(w as u32, h as u32)?;
     let sd = small.data();
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    // Coordonnées source en 1/256 de pixel, précalculées par colonne.
+    let xs: Vec<(usize, usize, u32)> = (0..w)
+        .map(|x| {
+            let fx = (((x * 2 + 1) * 128) as i64 / F as i64 - 128).clamp(0, ((sw - 1) * 256) as i64) as usize;
+            let x0 = fx >> 8;
+            (x0 * 4, (x0 + 1).min(sw - 1) * 4, (fx & 255) as u32)
+        })
+        .collect();
+    let xs = &xs;
     let rows = h.div_ceil(threads);
     std::thread::scope(|sc| {
-        for (k, chunk) in out.data_mut().chunks_mut(rows * w * 4).enumerate() {
+        for (k, (chunk, dchunk)) in out.data_mut().chunks_mut(rows * w * 4).zip(dim.data_mut().chunks_mut(rows * w * 4)).enumerate() {
             sc.spawn(move || {
-                for (r, row) in chunk.chunks_exact_mut(w * 4).enumerate() {
+                for (r, (row, drow)) in chunk.chunks_exact_mut(w * 4).zip(dchunk.chunks_exact_mut(w * 4)).enumerate() {
                     let y = k * rows + r;
-                    let fy = ((y as f32 + 0.5) / F as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
-                    let (y0, ty) = (fy as usize, fy.fract());
-                    let y1 = (y0 + 1).min(sh - 1);
-                    for x in 0..w {
-                        let fx = ((x as f32 + 0.5) / F as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
-                        let (x0, tx) = (fx as usize, fx.fract());
-                        let x1 = (x0 + 1).min(sw - 1);
-                        let (a, b) = ((y0 * sw + x0) * 4, (y0 * sw + x1) * 4);
-                        let (c, d) = ((y1 * sw + x0) * 4, (y1 * sw + x1) * 4);
+                    let fy = (((y * 2 + 1) * 128) as i64 / F as i64 - 128).clamp(0, ((sh - 1) * 256) as i64) as usize;
+                    let y0 = fy >> 8;
+                    let ty = (fy & 255) as u32;
+                    let (l0, l1) = (&sd[y0 * sw * 4..], &sd[(y0 + 1).min(sh - 1) * sw * 4..]);
+                    for (x, &(a, b, tx)) in xs.iter().enumerate() {
                         for ch in 0..3 {
-                            let top = sd[a + ch] as f32 * (1.0 - tx) + sd[b + ch] as f32 * tx;
-                            let bot = sd[c + ch] as f32 * (1.0 - tx) + sd[d + ch] as f32 * tx;
-                            row[x * 4 + ch] = (top * (1.0 - ty) + bot * ty + 0.5) as u8;
+                            let top = l0[a + ch] as u32 * (256 - tx) + l0[b + ch] as u32 * tx;
+                            let bot = l1[a + ch] as u32 * (256 - tx) + l1[b + ch] as u32 * tx;
+                            let v = ((top * (256 - ty) + bot * ty + 32768) >> 16) as u8;
+                            row[x * 4 + ch] = v;
+                            drow[x * 4 + ch] = ((v as u16 * 140) >> 8) as u8;
                         }
                         row[x * 4 + 3] = 255;
+                        drow[x * 4 + 3] = 255;
                     }
                 }
             });
         }
     });
-    Some(out)
+    Some((out, dim))
 }
 
 pub fn pixelate(pm: &mut PixmapMut, r: IR, block: usize) {
