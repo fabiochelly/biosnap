@@ -109,6 +109,42 @@ fn blit_tinted(pm: &mut PixmapMut, icon: &Pixmap, x: f32, y: f32, c: [u8; 3], al
     }
 }
 
+/// Icônes dessinées dans leurs propres couleurs (pas de teinte).
+fn colored_icon(name: &str) -> bool {
+    matches!(name, "copy" | "save" | "ocr" | "lens")
+}
+
+/// Copie une icône en couleurs (pixels prémultipliés) avec une opacité.
+fn blit_color(pm: &mut PixmapMut, icon: &Pixmap, x: f32, y: f32, alpha: f32) {
+    let (x0, y0) = (x.round() as i32, y.round() as i32);
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    let iw = icon.width() as i32;
+    let src = icon.data();
+    let dst = pm.data_mut();
+    for iy in 0..icon.height() as i32 {
+        let py = y0 + iy;
+        if py < 0 || py >= ph {
+            continue;
+        }
+        for ix in 0..iw {
+            let px = x0 + ix;
+            if px < 0 || px >= pw {
+                continue;
+            }
+            let si = ((iy * iw + ix) * 4) as usize;
+            let a = src[si + 3] as f32 / 255.0 * alpha;
+            if a <= 0.0 {
+                continue;
+            }
+            let i = ((py * pw + px) * 4) as usize;
+            for k in 0..3 {
+                dst[i + k] = (src[si + k] as f32 * alpha + dst[i + k] as f32 * (1.0 - a)).round().min(255.0) as u8;
+            }
+            dst[i + 3] = 255;
+        }
+    }
+}
+
 fn paint(c: [u8; 3], a: u8) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color_rgba8(c[0], c[1], c[2], a);
@@ -228,15 +264,19 @@ pub struct Bar {
 }
 
 // Mesures en pixels logiques.
-const H: f32 = 58.0;
+const H: f32 = 74.0;
+/// Outils sur deux rangées.
+const TOOL_ROWS: usize = 2;
 const PAD: f32 = 9.0;
-const BTN: f32 = 37.0;
+const BTN: f32 = 32.0;
 const GAP: f32 = 1.0;
 const SEP: f32 = 15.0;
 const DOT: f32 = 21.0;
+/// Écart vertical entre les deux rangées de pastilles.
+const DOT_ROW: f32 = 25.0;
 /// Pastilles de couleur : deux rangées de cinq (9 couleurs + arc-en-ciel).
 const DOT_COLS: usize = 5;
-const ICON: f32 = 21.0;
+const ICON: f32 = 20.0;
 
 pub fn icon_px(sf: f32) -> u32 {
     (ICON * sf).round() as u32
@@ -266,7 +306,7 @@ pub fn warm(font: &FontRef<'static>, sf: f32) -> Icons {
     draw::warm_glyphs(font, 13.0 * sf, az);
     draw::warm_glyphs(font, 11.5 * sf, az);
     draw::warm_glyphs(font, 9.5 * sf, az);
-    draw::warm_glyphs(font, 8.0 * sf, "Entrée");
+    draw::warm_glyphs(font, 8.5 * sf, "ABCDEFGHIJKLMNOPQRSTUVWXYZ^↵");
     draw::warm_glyphs(font, 12.0 * sf, "0123456789 ×");
     Icons::new(icon_px(sf), hint_px(sf))
 }
@@ -292,7 +332,7 @@ fn label_width(font: &FontRef<'static>, b: &Bar, sf: f32) -> f32 {
 }
 
 pub fn bar_size(font: &FontRef<'static>, b: &Bar, sf: f32) -> (f32, f32) {
-    let n = TOOLS.len() as f32;
+    let n = TOOLS.len().div_ceil(TOOL_ROWS) as f32;
     let w = 2.0 * PAD * sf
         + n * BTN * sf
         + (n - 1.0) * GAP * sf
@@ -318,45 +358,54 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
 
     let sep = |pm: &mut PixmapMut, cx: f32| {
         let mut pb = PathBuilder::new();
-        pb.move_to(cx, y + 16.0 * sf);
-        pb.line_to(cx, y + h - 16.0 * sf);
+        pb.move_to(cx, y + 20.0 * sf);
+        pb.line_to(cx, y + h - 20.0 * sf);
         if let Some(p) = pb.finish() {
             pm.stroke_path(&p, &paint([255, 255, 255], 30), &Stroke { width: sf, ..Stroke::default() }, id, None);
         }
     };
-    let button = |pm: &mut PixmapMut, cx: f32, name: &str, tint: [u8; 3], active: bool, hover: bool, key: &str| {
+    let button = |pm: &mut PixmapMut, cx: f32, by: f32, name: &str, tint: [u8; 3], active: bool, hover: bool, key: &str| {
         if active {
-            if let Some(p) = rounded_rect(cx, by, btn, btn, 11.0 * sf) {
+            if let Some(p) = rounded_rect(cx, by, btn, btn, 9.0 * sf) {
                 pm.fill_path(&p, &paint(tint, 52), FillRule::Winding, id, None);
                 pm.stroke_path(&p, &paint(tint, 150), &Stroke { width: 1.2 * sf, ..Stroke::default() }, id, None);
             }
         } else if hover {
-            if let Some(p) = rounded_rect(cx, by, btn, btn, 11.0 * sf) {
+            if let Some(p) = rounded_rect(cx, by, btn, btn, 9.0 * sf) {
                 pm.fill_path(&p, &paint([255, 255, 255], 26), FillRule::Winding, id, None);
             }
         }
         if let Some(ic) = icons.get(name) {
-            let off = (btn - ic.width() as f32) / 2.0;
-            let a = if active || hover { 1.0 } else { 0.8 };
-            blit_tinted(pm, ic, cx + off, by + off - 4.0 * sf, tint, a);
+            // Icône légèrement décalée vers le haut à gauche : la touche
+            // occupe le coin bas droit du bouton.
+            let off = (btn - ic.width() as f32) / 2.0 - if key.is_empty() { 0.0 } else { 2.0 * sf };
+            let a = if active || hover { 1.0 } else { 0.85 };
+            if colored_icon(name) {
+                blit_color(pm, ic, cx + off, by + off, a);
+            } else {
+                blit_tinted(pm, ic, cx + off, by + off, tint, a);
+            }
         }
         if !key.is_empty() {
-            // Lettre centrée sous l'icône, dans le bouton.
-            let fs = if key.chars().count() > 2 { 8.0 * sf } else { 9.5 * sf };
+            let fs = 8.5 * sf;
             let kw = draw::line_width(font, fs, key);
-            draw::draw_line(pm, font, fs, cx + (btn - kw) / 2.0, by + btn - fs * 1.35, key, [255, 255, 255], 0.6);
+            draw::draw_line(pm, font, fs, cx + btn - kw - 2.5 * sf, by + btn - fs * 1.3, key, [255, 255, 255], 0.75);
         }
     };
 
     // Outils, chacun dans sa couleur.
-    for t in TOOLS {
-        let tint = b.colors[TOOLS.iter().position(|x| *x == t).unwrap()];
+    let cols = TOOLS.len().div_ceil(TOOL_ROWS);
+    let ty0 = y + (h - TOOL_ROWS as f32 * btn - (TOOL_ROWS - 1) as f32 * GAP * sf) / 2.0;
+    for (i, t) in TOOLS.into_iter().enumerate() {
+        let tint = b.colors[i];
         let hover = b.hover == Some(Hit::Tool(t));
         let key = t.key().to_ascii_uppercase().to_string();
-        button(pm, cx, icon_name(t), tint, t == b.tool, hover, &key);
-        hits.push(([cx, by, btn, btn], Hit::Tool(t)));
-        cx += btn + GAP * sf;
+        let tx = cx + (i % cols) as f32 * (btn + GAP * sf);
+        let tby = ty0 + (i / cols) as f32 * (btn + GAP * sf);
+        button(pm, tx, tby, icon_name(t), tint, t == b.tool, hover, &key);
+        hits.push(([tx, tby, btn, btn], Hit::Tool(t)));
     }
+    cx += cols as f32 * (btn + GAP * sf);
     cx += SEP * sf / 2.0 - GAP * sf;
     sep(pm, cx);
     cx += SEP * sf / 2.0;
@@ -370,8 +419,8 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
     let cell = |i: usize| -> (f32, f32, [f32; 4]) {
         let (col, row) = ((i % DOT_COLS) as f32, (i / DOT_COLS) as f32);
         let x0 = cx + col * DOT * sf;
-        let y0 = y + h / 2.0 + (row - 1.0) * DOT * sf;
-        (x0 + DOT * sf / 2.0, y0 + DOT * sf / 2.0, [x0, y0, DOT * sf, DOT * sf])
+        let ccy = y + h / 2.0 + (row - 0.5) * DOT_ROW * sf;
+        (x0 + DOT * sf / 2.0, ccy, [x0, ccy - DOT_ROW * sf / 2.0, DOT * sf, DOT_ROW * sf])
     };
     let r = 6.5 * sf;
     let ring = |pm: &mut PixmapMut, ccx: f32, ccy: f32, selected: bool| {
@@ -438,7 +487,7 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
     // Actions.
     let white = [245, 245, 247];
     for (name, hit, key, tint) in [
-        ("copy", Hit::Copy, "Entrée", [91, 124, 255]),
+        ("copy", Hit::Copy, "↵", [91, 124, 255]),
         ("save", Hit::Save, "S", white),
         ("ocr", Hit::Ocr, "O", white),
         ("lens", Hit::Lens, "G", white),
@@ -446,7 +495,7 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
     ] {
         let hover = b.hover == Some(hit);
         // Copier est l'action principale : toujours mise en avant.
-        button(pm, cx, name, tint, hit == Hit::Copy, hover, key);
+        button(pm, cx, by, name, tint, hit == Hit::Copy, hover, key);
         hits.push(([cx, by, btn, btn], hit));
         cx += btn + GAP * sf;
     }
