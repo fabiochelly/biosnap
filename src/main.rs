@@ -703,7 +703,7 @@ impl App {
             self.log("icônes prêtes");
         }
         let bar = match (self.phase, self.font_ui) {
-            (Phase::Editing, Some(f)) => {
+            (Phase::Editing, Some(_)) => {
                 let b = ui::Bar {
                     tool: self.tool,
                     hl_snap: self.hl_snap,
@@ -714,7 +714,7 @@ impl App {
                     editing_text: self.text.is_some(),
                     rainbow: self.rainbow_of(self.size_target().0),
                 };
-                let (bw, bh) = ui::bar_size(f, &b, self.sf);
+                let (bw, bh) = ui::bar_size(self.sf);
                 let (x, y) = self.bar_pos(bw, bh);
                 Some((b, x, y, bw, bh))
             }

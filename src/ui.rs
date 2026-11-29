@@ -262,12 +262,18 @@ pub struct Bar {
 }
 
 // Mesures en pixels logiques.
-const H: f32 = 74.0;
+const H: f32 = 82.0;
 /// Outils sur deux rangées.
 const TOOL_ROWS: usize = 2;
 const PAD: f32 = 9.0;
+/// Boutons plus larges que hauts : la touche se loge à droite de l'icône.
+const BTN_W: f32 = 40.0;
 const BTN: f32 = 32.0;
-const GAP: f32 = 1.0;
+/// Écarts horizontal et vertical entre boutons.
+const GAP: f32 = 6.0;
+const VGAP: f32 = 5.0;
+/// Zone du réglage de la molette, de largeur fixe.
+const LABEL_W: f32 = 66.0;
 const SEP: f32 = 15.0;
 const DOT: f32 = 21.0;
 /// Écart vertical entre les deux rangées de pastilles.
@@ -309,48 +315,41 @@ pub fn warm(font: &FontRef<'static>, sf: f32) -> Icons {
     Icons::new(icon_px(sf), hint_px(sf))
 }
 
-fn labels(b: &Bar) -> (String, String) {
+fn labels(b: &Bar) -> (String, &'static str) {
     let (t, s) = b.target;
-    let mut title = t.label().to_string();
-    if t == Tool::Highlight {
-        title.push_str(if b.hl_snap { " aimanté" } else { " libre" });
+    if b.editing_text {
+        return ("↵".into(), "valider");
     }
-    let value = if b.editing_text {
-        "Entrée : valider".to_string()
-    } else {
-        t.size_label(s)
-    };
-    (title, value)
+    let (v, c) = t.wheel_label(s);
+    if t == Tool::Highlight {
+        return (v, if b.hl_snap { "aimanté" } else { "libre" });
+    }
+    (v, c)
 }
 
-fn label_width(font: &FontRef<'static>, b: &Bar, sf: f32) -> f32 {
-    let (t, v) = labels(b);
-    let w = draw::line_width(font, 13.0 * sf, &t).max(draw::line_width(font, 11.5 * sf, &v));
-    w.max(92.0 * sf) + 6.0 * sf
-}
-
-pub fn bar_size(font: &FontRef<'static>, b: &Bar, sf: f32) -> (f32, f32) {
+pub fn bar_size(sf: f32) -> (f32, f32) {
     let n = TOOLS.len().div_ceil(TOOL_ROWS) as f32;
     let w = 2.0 * PAD * sf
-        + n * BTN * sf
+        + n * BTN_W * sf
         + (n - 1.0) * GAP * sf
         + SEP * sf
         + DOT_COLS as f32 * DOT * sf
         + SEP * sf
-        + label_width(font, b, sf)
+        + LABEL_W * sf
         + SEP * sf
-        + 2.0 * BTN * sf
+        + 2.0 * BTN_W * sf
         + GAP * sf;
     (w, H * sf)
 }
 
 /// Peint la barre en (x, y) ; renvoie les zones cliquables.
 pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &Bar, x: f32, y: f32, sf: f32) -> Vec<([f32; 4], Hit)> {
-    let (w, h) = bar_size(font, b, sf);
+    let (w, h) = bar_size(sf);
     glass(pm, x, y, w, h, 17.0 * sf, sf);
     let id = Transform::identity();
     let mut hits = Vec::new();
     let btn = BTN * sf;
+    let bw = BTN_W * sf;
     let mut cx = x + PAD * sf;
 
     let sep = |pm: &mut PixmapMut, cx: f32| {
@@ -363,53 +362,54 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
     };
     let button = |pm: &mut PixmapMut, cx: f32, by: f32, name: &str, tint: [u8; 3], active: bool, hover: bool, key: &str| {
         if active {
-            if let Some(p) = rounded_rect(cx, by, btn, btn, 9.0 * sf) {
+            if let Some(p) = rounded_rect(cx, by, bw, btn, 9.0 * sf) {
                 pm.fill_path(&p, &paint(tint, 52), FillRule::Winding, id, None);
                 pm.stroke_path(&p, &paint(tint, 150), &Stroke { width: 1.2 * sf, ..Stroke::default() }, id, None);
             }
         } else if hover {
-            if let Some(p) = rounded_rect(cx, by, btn, btn, 9.0 * sf) {
+            if let Some(p) = rounded_rect(cx, by, bw, btn, 9.0 * sf) {
                 pm.fill_path(&p, &paint([255, 255, 255], 26), FillRule::Winding, id, None);
             }
         }
         if let Some(ic) = icons.get(name) {
             // Icône légèrement décalée vers le haut à gauche : la touche
             // occupe le coin bas droit du bouton.
-            let off = (btn - ic.width() as f32) / 2.0 - if key.is_empty() { 0.0 } else { 2.0 * sf };
+            let (dx, dy) = if key.is_empty() { (0.0, 0.0) } else { (3.5 * sf, 2.0 * sf) };
+            let ox = cx + (bw - ic.width() as f32) / 2.0 - dx;
+            let oy = by + (btn - ic.height() as f32) / 2.0 - dy;
             let a = if active || hover { 1.0 } else { 0.85 };
             if colored_icon(name) {
-                blit_color(pm, ic, cx + off, by + off, a);
+                blit_color(pm, ic, ox, oy, a);
             } else {
-                blit_tinted(pm, ic, cx + off, by + off, tint, a);
+                blit_tinted(pm, ic, ox, oy, tint, a);
             }
         }
         if !key.is_empty() {
             let fs = 8.5 * sf;
             let kw = draw::line_width(font, fs, key);
-            draw::draw_line(pm, font, fs, cx + btn - kw - 2.5 * sf, by + btn - fs * 1.3, key, [255, 255, 255], 0.75);
+            draw::draw_line(pm, font, fs, cx + bw - kw - 5.0 * sf, by + btn - fs * 1.55, key, [255, 255, 255], 0.75);
         }
     };
 
     // Outils, chacun dans sa couleur.
     let cols = TOOLS.len().div_ceil(TOOL_ROWS);
-    let ty0 = y + (h - TOOL_ROWS as f32 * btn - (TOOL_ROWS - 1) as f32 * GAP * sf) / 2.0;
+    let ty0 = y + (h - TOOL_ROWS as f32 * btn - (TOOL_ROWS - 1) as f32 * VGAP * sf) / 2.0;
     for (i, t) in TOOLS.into_iter().enumerate() {
         let tint = b.colors[i];
         let hover = b.hover == Some(Hit::Tool(t));
         let key = t.key().to_ascii_uppercase().to_string();
-        let tx = cx + (i % cols) as f32 * (btn + GAP * sf);
-        let tby = ty0 + (i / cols) as f32 * (btn + GAP * sf);
+        let tx = cx + (i % cols) as f32 * (bw + GAP * sf);
+        let tby = ty0 + (i / cols) as f32 * (btn + VGAP * sf);
         button(pm, tx, tby, icon_name(t), tint, t == b.tool, hover, &key);
-        hits.push(([tx, tby, btn, btn], Hit::Tool(t)));
+        hits.push(([tx, tby, bw, btn], Hit::Tool(t)));
     }
-    cx += cols as f32 * (btn + GAP * sf);
+    cx += cols as f32 * (bw + GAP * sf);
     cx += SEP * sf / 2.0 - GAP * sf;
     sep(pm, cx);
     cx += SEP * sf / 2.0;
 
     // Palette de l'outil visé (estompée pour les outils sans couleur).
     let target = b.target.0;
-    let ti = TOOLS.iter().position(|x| *x == target).unwrap();
     let colored = !matches!(target, Tool::Blur | Tool::Pixel | Tool::Loupe | Tool::Cut | Tool::Pipette);
     let cur = b.draw_color;
     // Centre de la pastille i : deux rangées, l'arc-en-ciel en dernier.
@@ -463,19 +463,14 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
     sep(pm, cx);
     cx += SEP * sf / 2.0;
 
-    // Nom de l'outil et réglage de la molette.
-    let (title, value) = labels(b);
-    let lw = label_width(font, b, sf);
-    let accent = if colored { b.draw_color } else { b.colors[ti] };
-    let (ty, vy) = (y + h * 0.36, y + h * 0.67);
-    draw::draw_line(pm, font, 13.0 * sf, cx + 3.0 * sf, draw::centered_top(font, 13.0 * sf, ty), &title, [245, 245, 247], 0.95);
-    if b.rainbow && colored {
-        let wh = wheel_pixmap((6.0 * sf).round() as u32);
-        pm.draw_pixmap((cx + 3.0 * sf) as i32, (vy - 3.0 * sf) as i32, Pixmap::as_ref(&wh), &tiny_skia::PixmapPaint::default(), id, None);
-    } else if let Some(p) = PathBuilder::from_circle(cx + 6.0 * sf, vy, 3.0 * sf) {
-        pm.fill_path(&p, &paint(accent, 255), FillRule::Winding, id, None);
-    }
-    draw::draw_line(pm, font, 11.5 * sf, cx + 13.0 * sf, draw::centered_top(font, 11.5 * sf, vy), &value, [235, 235, 240], 0.6);
+    // Réglage de la molette, centré dans une zone de largeur fixe.
+    let (value, caption) = labels(b);
+    let lw = LABEL_W * sf;
+    let (vs, cs) = (16.0 * sf, 10.5 * sf);
+    let vw = draw::line_width(font, vs, &value);
+    draw::draw_line(pm, font, vs, cx + (lw - vw) / 2.0, draw::centered_top(font, vs, y + h * 0.42), &value, [245, 245, 247], 0.95);
+    let cw = draw::line_width(font, cs, caption);
+    draw::draw_line(pm, font, cs, cx + (lw - cw) / 2.0, draw::centered_top(font, cs, y + h * 0.68), caption, [235, 235, 240], 0.55);
     cx += lw;
     cx += SEP * sf / 2.0;
     sep(pm, cx);
@@ -493,12 +488,12 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
     .enumerate()
     {
         // Grille 2 × 2, alignée sur les rangées d'outils.
-        let ax = cx + (i % 2) as f32 * (btn + GAP * sf);
-        let ay = ty0 + (i / 2) as f32 * (btn + GAP * sf);
+        let ax = cx + (i % 2) as f32 * (bw + GAP * sf);
+        let ay = ty0 + (i / 2) as f32 * (btn + VGAP * sf);
         let hover = b.hover == Some(hit);
         // Copier est l'action principale : toujours mise en avant.
         button(pm, ax, ay, name, tint, hit == Hit::Copy, hover, key);
-        hits.push(([ax, ay, btn, btn], hit));
+        hits.push(([ax, ay, bw, btn], hit));
     }
     hits
 }

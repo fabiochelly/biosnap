@@ -75,23 +75,6 @@ impl Tool {
             Tool::Pipette => [163, 230, 53],
         }
     }
-    pub fn label(self) -> &'static str {
-        match self {
-            Tool::Rect => "Rectangle",
-            Tool::Ellipse => "Ellipse",
-            Tool::Arrow => "Flèche",
-            Tool::Line => "Ligne",
-            Tool::Pen => "Crayon",
-            Tool::Highlight => "Surligneur",
-            Tool::Text => "Texte",
-            Tool::Number => "Numéro",
-            Tool::Blur => "Flou",
-            Tool::Pixel => "Pixels",
-            Tool::Loupe => "Loupe",
-            Tool::Cut => "Couper",
-            Tool::Pipette => "Pipette",
-        }
-    }
     /// 1 : modifie les pixels (sous tout le reste), 2 : loupe, 3 : dessin par-dessus.
     pub fn pass(self) -> u8 {
         match self {
@@ -117,22 +100,19 @@ impl Tool {
             Tool::Pipette => (10.0, 2.0, 4.0, 24.0),
         }
     }
-    pub fn size_label(self, s: f32) -> String {
+    /// Réglage de la molette : valeur et légende courtes (largeur fixe dans la barre).
+    pub fn wheel_label(self, s: f32) -> (String, &'static str) {
+        let n = format!("{s:.0}");
         match self {
-            Tool::Text | Tool::Number => format!("Taille {s:.0}"),
-            Tool::Highlight => format!("Largeur {s:.0}"),
-            Tool::Blur => format!("Force {s:.0}"),
-            Tool::Pixel => format!("Blocs {s:.0}"),
-            Tool::Loupe => {
-                if s <= 1.001 {
-                    "Zoom ×1 (projecteur)".into()
-                } else {
-                    format!("Zoom ×{s:.2}").replace(".00", "").replace('.', ",")
-                }
-            }
-            Tool::Cut => "glisser en travers de la bande".into(),
-            Tool::Pipette => format!("Clic : copier · loupe ×{s:.0}"),
-            _ => format!("Épaisseur {s:.0}"),
+            Tool::Text | Tool::Number => (n, "taille"),
+            Tool::Highlight => (n, "largeur"),
+            Tool::Blur => (n, "force"),
+            Tool::Pixel => (n, "blocs"),
+            Tool::Loupe if s <= 1.001 => ("×1".into(), "projecteur"),
+            Tool::Loupe => (format!("×{s:.2}").replace(".00", "").replace('.', ","), "zoom"),
+            Tool::Cut => ("↕ ↔".into(), "glisser"),
+            Tool::Pipette => (format!("×{n}"), "loupe"),
+            _ => (n, "épaisseur"),
         }
     }
 }
