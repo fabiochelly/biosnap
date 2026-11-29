@@ -13,11 +13,14 @@ use ab_glyph::FontRef;
 use draw::{Ann, IR, P, TOOLS, Tool};
 use ui::Hit;
 use smithay_client_toolkit::reexports::protocols::wp::{
+    single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
     cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, Region},
+    subcompositor::SubcompositorState,
+    delegate_subcompositor,
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
     delegate_registry, delegate_seat, delegate_shm,
     output::{OutputHandler, OutputState},
@@ -47,11 +50,13 @@ use tiny_skia::{IntSize, Pixmap, PixmapMut};
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
     globals::registry_queue_init,
-    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+    protocol::{wl_buffer, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_subsurface, wl_surface},
 };
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 
 const BTN_LEFT: u32 = 0x110;
+/// Gris des bandes ajoutées quand le cadre grandit.
+const MAT: [u8; 3] = [52, 52, 58];
 const BTN_RIGHT: u32 = 0x111;
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -80,9 +85,21 @@ struct Imgs {
     frame: Option<Pixmap>,
 }
 
+/// Voile d'assombrissement fait par le GPU : un pixel noir translucide étiré
+/// sur tout l'écran, dans une sous-surface. Sert à la toute première image.
+struct Dim {
+    _sub: wl_subsurface::WlSubsurface,
+    surface: wl_surface::WlSurface,
+    vp: WpViewport,
+    buffer: wl_buffer::WlBuffer,
+}
+
 /// État avant une coupe, pour l'annuler.
 struct Snapshot {
+    /// Zone réécrite par la coupe (le cadre, bandes grises comprises).
     sel: IR,
+    /// Sélection d'origine, rétablie à l'annulation.
+    orig: IR,
     crop: Vec<u8>,
     anns: Vec<Ann>,
 }
@@ -156,6 +173,11 @@ pub struct App {
     debug: bool,
     demo: bool,
     first_frame: bool,
+    conn: Connection,
+    dim: Option<Dim>,
+    dim_shown: bool,
+    /// Second nom (XRGB, opaque) du tampon capturé, attaché tel quel à l'écran.
+    alias: Option<Buffer>,
     /// Images source/assombrie réservées pendant l'attente de la capture.
     pub prealloc: Option<std::thread::JoinHandle<(Vec<u8>, Vec<u8>)>>,
 }
@@ -301,8 +323,49 @@ impl App {
         }
     }
 
+    /// Affiche la capture telle quelle (aucune copie, aucune conversion) sous
+    /// le voile GPU. La version peinte par le CPU la remplace juste après.
+    fn show_zero_copy(&mut self) {
+        if std::env::var_os("BIOSNAP_NO_ZEROCOPY").is_some() {
+            return;
+        }
+        let (Some((lw, lh)), Some(layer), Some(vp), Some(dim), Some(cap), Some((_, w, h, stride))) = (
+            self.configured,
+            self.layer.as_ref(),
+            self.viewport.as_ref(),
+            self.dim.as_ref(),
+            self.capture.buffer.as_ref(),
+            self.capture.info,
+        ) else {
+            return;
+        };
+        let slot = cap.slot();
+        let surf = layer.wl_surface().clone();
+        let Ok(alias) =
+            self.pool.create_buffer_in(&slot, w as i32, h as i32, stride as i32, wl_shm::Format::Xrgb8888)
+        else {
+            return;
+        };
+        dim.surface.attach(Some(&dim.buffer), 0, 0);
+        dim.vp.set_destination(lw as i32, lh as i32);
+        dim.surface.commit();
+        let _ = alias.attach_to(&surf);
+        vp.set_destination(lw as i32, lh as i32);
+        surf.damage_buffer(0, 0, w as i32, h as i32);
+        surf.commit();
+        let _ = self.conn.flush();
+        self.alias = Some(alias);
+        self.dim_shown = true;
+        self.log("image zéro copie affichée");
+    }
+
     pub fn on_captured(&mut self, qh: &QueueHandle<Self>) {
         self.log("capture prête");
+        self.show_zero_copy();
+        if let Some(ms) = std::env::var("BIOSNAP_ZC_HOLD").ok().and_then(|v| v.parse().ok()) {
+            // Diagnostic : garde l'image zéro copie seule à l'écran.
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         let Some((src, dim, w, h)) = self.take_capture() else {
             eprintln!("biosnap : format de capture non géré");
             self.exit = true;
@@ -417,6 +480,7 @@ impl App {
 
     fn compose(&mut self, with_preview: bool) {
         let Some(sel) = self.sel else { return };
+        let canvas = self.canvas(with_preview);
         let sf = self.sf;
         let imgs = self.imgs.as_mut().unwrap();
         let width = imgs.source.width();
@@ -435,6 +499,9 @@ impl App {
             self.cache_dirty = false;
         }
         let work = imgs.work.as_mut().unwrap();
+        if let Some(c) = canvas.filter(|c| *c != sel) {
+            draw::fill_ir(&mut work.as_mut(), c, MAT);
+        }
         copy_rect(cache.data(), work.data_mut(), width, sel);
         let mut wm = work.as_mut();
         let preview: Vec<&Ann> = if with_preview {
@@ -455,6 +522,33 @@ impl App {
             let caret = self.text.as_ref().is_some_and(|t| std::ptr::eq(*p, t));
             draw::draw_ann(&mut wm, p, sf, self.font, caret);
         }
+    }
+
+    /// Cadre de l'image finale : la sélection, agrandie (comme Omasnap,
+    /// mode « Framed ») pour contenir les annotations qui débordent, avec
+    /// 15 px de marge. Les bandes ajoutées sont grises.
+    fn canvas(&self, with_preview: bool) -> Option<IR> {
+        let sel = self.sel?;
+        let mut c = sel;
+        let m = 15.0 * self.sf;
+        let preview = with_preview.then(|| self.current.iter().chain(self.text.iter())).into_iter().flatten();
+        for a in self.anns.iter().chain(preview) {
+            let Some((x0, y0, x1, y1)) = draw::ann_extent(a, self.sf, self.font) else { continue };
+            let inside = x0 >= sel.x as f32
+                && y0 >= sel.y as f32
+                && x1 <= (sel.x + sel.w) as f32
+                && y1 <= (sel.y + sel.h) as f32;
+            if !inside {
+                let r = IR {
+                    x: (x0 - m).floor() as i32,
+                    y: (y0 - m).floor() as i32,
+                    w: (x1 - x0 + 2.0 * m).ceil() as i32,
+                    h: (y1 - y0 + 2.0 * m).ceil() as i32,
+                };
+                c = c.union(r);
+            }
+        }
+        c.intersect(self.screen())
     }
 
     /// Numéro de la prochaine pastille, coupes comprises.
@@ -487,7 +581,7 @@ impl App {
         let sf = self.sf;
         let m = 14.0 * sf;
         let (sw, sh) = (self.w as f32, self.h as f32);
-        let sel = self.sel.unwrap_or(self.screen());
+        let sel = self.canvas(true).unwrap_or(self.screen());
         let cx = sel.x as f32 + sel.w as f32 / 2.0;
         let x = (cx - w / 2.0).clamp(m, (sw - w - m).max(m));
         let below = (sel.y + sel.h) as f32 + m;
@@ -585,7 +679,7 @@ impl App {
             phase: self.phase,
             hover: if self.dragging { self.drag_rect() } else { self.hover_window() },
             dragging: self.dragging,
-            sel: self.sel,
+            sel: self.canvas(true),
             cut: self.current.as_ref().filter(|c| c.tool == Tool::Cut),
             loupe: self.current.as_ref().filter(|c| c.tool == Tool::Loupe),
             ghost: (self.phase == Phase::Editing
@@ -593,7 +687,7 @@ impl App {
                 && (self.current.is_none() || self.demo)
                 && self.text.is_none()
                 && !self.over_bar()
-                && self.sel.is_some_and(|s| s.contains(self.ptr)))
+                && self.sel.is_some())
             .then(|| {
                 (self.ptr, self.size_of(Tool::Number) * self.sf, self.color, self.next_number().to_string())
             }),
@@ -660,6 +754,13 @@ impl App {
         } else {
             surf.set_buffer_scale((self.w / lw.max(1)).max(1) as i32);
         }
+        if self.dim_shown {
+            if let Some(d) = self.dim.as_ref() {
+                d.surface.attach(None, 0, 0);
+                d.surface.commit();
+            }
+            self.dim_shown = false;
+        }
         self.buffers[idx].attach_to(surf).ok();
         surf.damage_buffer(0, 0, w, h);
         surf.frame(qh, surf.clone());
@@ -717,7 +818,7 @@ impl App {
             // Annule une coupe : la sélection d'avant revient telle quelle.
             let imgs = self.imgs.as_mut().unwrap();
             paste(&mut imgs.source, s.sel, &s.crop);
-            self.sel = Some(s.sel);
+            self.sel = Some(s.orig);
             self.anns = s.anns;
             self.redo.clear();
             self.cache_dirty = true;
@@ -737,7 +838,8 @@ impl App {
     /// Retire une bande et referme l'image. Les annotations sont fusionnées
     /// dans l'image ; Ctrl+Z rétablit l'état d'avant.
     fn apply_cut(&mut self, cut: &Ann) {
-        let Some(sel) = self.sel else { return };
+        // Le cadre agrandi (bandes grises comprises) devient l'image coupée.
+        let Some(sel) = self.canvas(false) else { return };
         let Some((rows, lo, hi)) = draw::cut_band(cut, sel) else { return };
         self.compose(false);
         let imgs = self.imgs.as_mut().unwrap();
@@ -762,7 +864,8 @@ impl App {
             IR { w: sel.w - band as i32, ..sel }
         };
         paste(&mut imgs.source, new_sel, &out);
-        self.snaps.push(Snapshot { sel, crop: before, anns: std::mem::take(&mut self.anns) });
+        let orig = self.sel.unwrap_or(sel);
+        self.snaps.push(Snapshot { sel, orig, crop: before, anns: std::mem::take(&mut self.anns) });
         self.sel = Some(new_sel);
         self.redo.clear();
         self.last_live = false;
@@ -812,7 +915,8 @@ impl App {
     /// Image finale de la sélection, en RGBA (sans aperçu ni curseur de texte).
     /// `raw` : la photo sans annotations (pour l'OCR).
     fn export(&mut self, raw: bool) -> Option<(Vec<u8>, u32, u32)> {
-        let sel = self.sel?;
+        // L'OCR lit la capture seule ; l'image finale, le cadre agrandi.
+        let sel = if raw { self.sel? } else { self.canvas(false)? };
         if !raw {
             self.compose(false);
         }
@@ -885,6 +989,14 @@ impl App {
         }
         self.tool = Tool::Rect;
         self.cache_dirty = true;
+        // BIOSNAP_DEMO_GROW : une ellipse qui déborde, le cadre doit grandir.
+        if std::env::var_os("BIOSNAP_DEMO_GROW").is_some() {
+            self.tool = Tool::Ellipse;
+            let mut e = self.new_ann(P { x: x0 + sw * 0.80, y: y0 + sh * 0.02 });
+            e.b = P { x: x0 + sw * 1.08, y: y0 + sh * 0.22 };
+            self.anns.push(e);
+            self.tool = Tool::Rect;
+        }
         // BIOSNAP_DEMO_PREVIEW : fantôme du numéro sous un pointeur fictif, et
         // une loupe en cours de tracé.
         if std::env::var_os("BIOSNAP_DEMO_PREVIEW").is_some() {
@@ -1152,6 +1264,10 @@ fn main() {
         demo,
         first_frame: true,
         prealloc: None,
+        conn: conn.clone(),
+        dim: None,
+        dim_shown: false,
+        alias: None,
         warm_job: None,
     };
     // Noms des sorties et formats shm.
@@ -1226,6 +1342,19 @@ fn main() {
     layer.set_size(0, 0);
     layer.commit();
     app.viewport = viewporter.as_ref().map(|vp| vp.get_viewport(layer.wl_surface(), &qh, ()));
+    // Voile GPU pour l'affichage zéro copie (sous-surface d'un pixel noir).
+    let subcomp = SubcompositorState::bind(app.compositor.wl_compositor().clone(), &globals, &qh).ok();
+    let spb: Option<WpSinglePixelBufferManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+    if let (Some(sc), Some(spb), Some(vpr)) = (subcomp.as_ref(), spb.as_ref(), viewporter.as_ref()) {
+        let (sub, surface) = sc.create_subsurface(layer.wl_surface().clone(), &qh);
+        // Même voile que l'image assombrie du CPU (× 140/256) : alpha 0,453.
+        let buffer = spb.create_u32_rgba_buffer(0, 0, 0, (u32::MAX as f64 * 0.453) as u32, &qh, ());
+        let vp = vpr.get_viewport(&surface, &qh, ());
+        if let Ok(r) = Region::new(&app.compositor) {
+            surface.set_input_region(Some(r.wl_region()));
+        }
+        app.dim = Some(Dim { _sub: sub, surface, vp, buffer });
+    }
     app.layer = Some(layer);
 
     let (_, ui) = fonts();
@@ -1677,3 +1806,11 @@ delegate_keyboard!(App);
 delegate_pointer!(App);
 delegate_layer!(App);
 delegate_registry!(App);
+delegate_subcompositor!(App);
+
+impl Dispatch<WpSinglePixelBufferManagerV1, ()> for App {
+    fn event(_: &mut Self, _: &WpSinglePixelBufferManagerV1, _: <WpSinglePixelBufferManagerV1 as wayland_client::Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<wl_buffer::WlBuffer, ()> for App {
+    fn event(_: &mut Self, _: &wl_buffer::WlBuffer, _: wl_buffer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}

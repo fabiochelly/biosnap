@@ -42,8 +42,10 @@ impl App {
     /// en une passe répartie sur plusieurs cœurs.
     pub fn take_capture(&mut self) -> Option<(Vec<u8>, Vec<u8>, u32, u32)> {
         let (fmt, w, h, stride) = self.capture.info?;
-        let buf = self.capture.buffer.take()?;
-        let data: &[u8] = buf.canvas(&mut self.pool)?;
+        // Lecture directe du créneau : le tampon peut être attaché à l'écran
+        // (affichage zéro copie) pendant qu'on le convertit.
+        let slot = self.capture.buffer.as_ref()?.slot();
+        let data: &[u8] = self.pool.raw_data_mut(&slot);
         let (w, h, stride) = (w as usize, h as usize, stride as usize);
         let swap = match fmt {
             wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888 => true,

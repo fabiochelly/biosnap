@@ -157,6 +157,13 @@ pub struct IR {
 }
 
 impl IR {
+    pub fn union(self, o: IR) -> IR {
+        let x0 = self.x.min(o.x);
+        let y0 = self.y.min(o.y);
+        let x1 = (self.x + self.w).max(o.x + o.w);
+        let y1 = (self.y + self.h).max(o.y + o.h);
+        IR { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
     pub fn intersect(self, o: IR) -> Option<IR> {
         let x0 = self.x.max(o.x);
         let y0 = self.y.max(o.y);
@@ -487,14 +494,14 @@ pub fn draw_loupe_preview(pm: &mut PixmapMut, l: &Ann, sf: f32) {
     let id = Transform::identity();
     let (x0, y0, x1, y1) = l.bbox();
     let (bx0, by0, bx1, by1) = loupe_bubble(l);
+    // Future bulle : pointillés. Zone entourée (ce qui sera lisible) : trait fin.
     if let Some(p) = oval(bx0, by0, bx1, by1) {
-        pm.stroke_path(&p, &paint([255, 255, 255], 110), &stroke(1.0 * sf), id, None);
+        let mut st = stroke(1.4 * sf);
+        st.dash = StrokeDash::new(vec![5.0 * sf, 4.0 * sf], 0.0);
+        pm.stroke_path(&p, &paint([255, 255, 255], 230), &st, id, None);
     }
     if let Some(p) = oval(x0, y0, x1, y1) {
-        let mut st = stroke(1.6 * sf);
-        st.dash = StrokeDash::new(vec![5.0 * sf, 4.0 * sf], 0.0);
-        pm.stroke_path(&p, &paint([0, 0, 0], 120), &stroke(3.0 * sf), id, None);
-        pm.stroke_path(&p, &paint([255, 255, 255], 250), &st, id, None);
+        pm.stroke_path(&p, &paint([255, 255, 255], 240), &stroke(0.8 * sf), id, None);
     }
 }
 
@@ -1127,4 +1134,58 @@ pub fn debug_row(img: &Pixmap, x: f32, y: f32, sf: f32) {
         line.push_str(&format!("{}{} ", if yy == py || yy + 1 == py { ">" } else { "" }, n));
     }
     println!("  encre/rangée (pas 2) : {line}");
+}
+
+/// Emprise dessinée d'une annotation (trait compris), pour faire grandir le
+/// cadre quand elle déborde de l'image. Rien pour les outils qui agissent sur
+/// l'image elle-même (flou, pixels, loupe, coupe).
+pub fn ann_extent(a: &Ann, sf: f32, font: Option<&FontRef<'static>>) -> Option<(f32, f32, f32, f32)> {
+    let t = a.size * sf;
+    let grow = |(x0, y0, x1, y1): (f32, f32, f32, f32), m: f32| (x0 - m, y0 - m, x1 + m, y1 + m);
+    let pts = |p: &[P]| {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for q in p {
+            x0 = x0.min(q.x);
+            y0 = y0.min(q.y);
+            x1 = x1.max(q.x);
+            y1 = y1.max(q.y);
+        }
+        (x0, y0, x1, y1)
+    };
+    match a.tool {
+        Tool::Rect | Tool::Ellipse => Some(grow(a.bbox(), t / 2.0)),
+        Tool::Line => Some(grow(pts(&[a.a, a.end()]), t / 2.0)),
+        Tool::Arrow => {
+            let head = t * 2.6 + 9.0 * sf;
+            Some(grow(pts(&[a.a, a.end()]), (head * 0.62).max(t / 2.0) + t / 2.0))
+        }
+        Tool::Pen => Some(grow(pts(&a.pts), t / 2.0)),
+        Tool::Highlight => match a.row {
+            Some((top, bot)) => Some((a.a.x.min(a.b.x), top, a.a.x.max(a.b.x), bot)),
+            None if a.constrain => Some(grow(pts(&[a.a, P { x: a.b.x, y: a.a.y }]), t / 2.0)),
+            None => Some(grow(pts(&a.pts), t / 2.0)),
+        },
+        Tool::Number => Some(grow((a.b.x, a.b.y, a.b.x, a.b.y), t / 2.0 + sf)),
+        Tool::Text => {
+            let font = font?;
+            let lh = t * 1.22;
+            let lines: Vec<&str> = a.text.split('\n').collect();
+            let w = lines.iter().map(|l| line_width(font, t, l)).fold(0.0, f32::max);
+            Some(grow((a.a.x, a.a.y, a.a.x + w, a.a.y + lines.len() as f32 * lh), t * 0.1 + 2.0 * sf))
+        }
+        _ => None,
+    }
+}
+
+/// Remplit un rectangle d'une couleur unie (bandes ajoutées au cadre).
+pub fn fill_ir(pm: &mut PixmapMut, r: IR, c: [u8; 3]) {
+    let pw = pm.width() as usize;
+    let px = [c[0], c[1], c[2], 255];
+    let d = pm.data_mut();
+    for row in r.y as usize..(r.y + r.h) as usize {
+        let i = (row * pw + r.x as usize) * 4;
+        for p in d[i..i + r.w as usize * 4].chunks_exact_mut(4) {
+            p.copy_from_slice(&px);
+        }
+    }
 }
