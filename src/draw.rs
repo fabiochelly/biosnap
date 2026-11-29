@@ -1059,7 +1059,10 @@ pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32, hot: Option<usize>) {
     let (x0, y0) = (r.x as f32, r.y as f32);
     let (x1, y1) = ((r.x + r.w) as f32, (r.y + r.h) as f32);
     let fine = (0.5 * sf).max(1.0);
-    frame_lines(pm, x0, y0, x1, y1, fine);
+    // Essai : cadre sans filet, les équerres seules (BIOSNAP_FRAME_LINE=1 le remet).
+    if std::env::var_os("BIOSNAP_FRAME_LINE").is_some() {
+        frame_lines(pm, x0, y0, x1, y1, fine);
+    }
     // Équerres posées juste à l'extérieur : elles ne mordent pas sur l'image.
     let o = 2.5 * sf;
     let th = 2.2 * sf;
