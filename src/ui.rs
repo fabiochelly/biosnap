@@ -204,6 +204,8 @@ pub enum Hit {
     Save,
     Ocr,
     Undo,
+    /// La roue chromatique de la palette : couleur arc-en-ciel.
+    Wheel,
 }
 
 pub struct Bar {
@@ -217,6 +219,8 @@ pub struct Bar {
     pub draw_color: [u8; 3],
     pub hover: Option<Hit>,
     pub editing_text: bool,
+    /// Le trait de l'outil visé est en arc-en-ciel.
+    pub rainbow: bool,
 }
 
 // Mesures en pixels logiques.
@@ -287,7 +291,7 @@ pub fn bar_size(font: &FontRef<'static>, b: &Bar, sf: f32) -> (f32, f32) {
         + n * BTN * sf
         + (n - 1.0) * GAP * sf
         + SEP * sf
-        + PALETTE.len() as f32 * DOT * sf
+        + (PALETTE.len() + 1) as f32 * DOT * sf
         + SEP * sf
         + label_width(font, b, sf)
         + SEP * sf
@@ -365,7 +369,7 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
             pm.fill_path(&p, &paint(*c, a), FillRule::Winding, id, None);
             pm.stroke_path(&p, &paint([255, 255, 255], if colored { 60 } else { 20 }), &Stroke { width: sf, ..Stroke::default() }, id, None);
         }
-        let selected = colored && *c == cur;
+        let selected = colored && *c == cur && !b.rainbow;
         let hover = colored && b.hover == Some(Hit::Color(i));
         if selected || hover {
             if let Some(p) = PathBuilder::from_circle(ccx, ccy, r + 3.0 * sf) {
@@ -375,6 +379,28 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
         }
         if colored {
             hits.push(([cx, y + 8.0 * sf, DOT * sf, h - 16.0 * sf], Hit::Color(i)));
+        }
+        cx += DOT * sf;
+    }
+    // Dixième pastille : une roue chromatique saturée, la couleur « arc-en-ciel ».
+    {
+        let ccx = cx + DOT * sf / 2.0;
+        let ccy = y + h / 2.0;
+        let r = 7.0 * sf;
+        let wheel = wheel_pixmap((2.0 * r).round() as u32);
+        let mut pp = tiny_skia::PixmapPaint::default();
+        pp.opacity = if colored { 1.0 } else { 0.3 };
+        pm.draw_pixmap((ccx - r).round() as i32, (ccy - r).round() as i32, Pixmap::as_ref(&wheel), &pp, id, None);
+        let selected = colored && b.rainbow;
+        let hover = colored && b.hover == Some(Hit::Wheel);
+        if selected || hover {
+            if let Some(p) = PathBuilder::from_circle(ccx, ccy, r + 3.0 * sf) {
+                let al = if selected { 235 } else { 110 };
+                pm.stroke_path(&p, &paint([255, 255, 255], al), &Stroke { width: 1.8 * sf, ..Stroke::default() }, id, None);
+            }
+        }
+        if colored {
+            hits.push(([cx, y + 8.0 * sf, DOT * sf, h - 16.0 * sf], Hit::Wheel));
         }
         cx += DOT * sf;
     }
@@ -388,7 +414,10 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
     let accent = if colored { b.draw_color } else { b.colors[ti] };
     let (ty, vy) = (y + h * 0.36, y + h * 0.67);
     draw::draw_line(pm, font, 13.0 * sf, cx + 3.0 * sf, draw::centered_top(font, 13.0 * sf, ty), &title, [245, 245, 247], 0.95);
-    if let Some(p) = PathBuilder::from_circle(cx + 6.0 * sf, vy, 3.0 * sf) {
+    if b.rainbow && colored {
+        let wh = wheel_pixmap((6.0 * sf).round() as u32);
+        pm.draw_pixmap((cx + 3.0 * sf) as i32, (vy - 3.0 * sf) as i32, Pixmap::as_ref(&wh), &tiny_skia::PixmapPaint::default(), id, None);
+    } else if let Some(p) = PathBuilder::from_circle(cx + 6.0 * sf, vy, 3.0 * sf) {
         pm.fill_path(&p, &paint(accent, 255), FillRule::Winding, id, None);
     }
     draw::draw_line(pm, font, 11.5 * sf, cx + 13.0 * sf, draw::centered_top(font, 11.5 * sf, vy), &value, [235, 235, 240], 0.6);
@@ -455,4 +484,57 @@ pub fn draw_hint(pm: &mut PixmapMut, font: &FontRef<'static>, icons: Option<&Ico
         draw::draw_line(pm, font, fs, cx, draw::centered_top(font, fs, cy), l, [240, 240, 245], 0.85);
         cx += draw::line_width(font, fs, l) + gap;
     }
+}
+
+/// Teinte (0-360), saturation et valeur (0-1) vers RVB.
+pub fn hsv(h: f32, s: f32, v: f32) -> [u8; 3] {
+    let c = v * s;
+    let hp = (h.rem_euclid(360.0)) / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    [((r + m) * 255.0).round() as u8, ((g + m) * 255.0).round() as u8, ((b + m) * 255.0).round() as u8]
+}
+
+/// Roue chromatique pleinement saturée de diamètre `d` (teinte par l'angle,
+/// bord anticrénelé), calculée une fois par taille.
+fn wheel_pixmap(d: u32) -> std::sync::Arc<Pixmap> {
+    static C: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u32, std::sync::Arc<Pixmap>>>> =
+        std::sync::OnceLock::new();
+    let cache = C.get_or_init(Default::default);
+    if let Some(p) = cache.lock().unwrap().get(&d) {
+        return p.clone();
+    }
+    let mut pm = Pixmap::new(d.max(1), d.max(1)).unwrap();
+    let r = d as f32 / 2.0;
+    {
+        let data = pm.data_mut();
+        for y in 0..d {
+            for x in 0..d {
+                let (dx, dy) = (x as f32 + 0.5 - r, y as f32 + 0.5 - r);
+                let dist = (dx * dx + dy * dy).sqrt();
+                let cov = (r - dist + 0.5).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let c = hsv(dy.atan2(dx).to_degrees() + 90.0, 1.0, 1.0);
+                let i = ((y * d + x) * 4) as usize;
+                // Prémultiplié.
+                data[i] = (c[0] as f32 * cov) as u8;
+                data[i + 1] = (c[1] as f32 * cov) as u8;
+                data[i + 2] = (c[2] as f32 * cov) as u8;
+                data[i + 3] = (255.0 * cov) as u8;
+            }
+        }
+    }
+    let p = std::sync::Arc::new(pm);
+    cache.lock().unwrap().insert(d, p.clone());
+    p
 }

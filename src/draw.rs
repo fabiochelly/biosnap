@@ -194,6 +194,8 @@ pub struct Ann {
     pub constrain: bool,
     /// Surligneur aimanté : haut et bas de la ligne de texte détectée.
     pub row: Option<(f32, f32)>,
+    /// Trait en arc-en-ciel (roue chromatique saturée) au lieu d'une couleur.
+    pub rainbow: bool,
 }
 
 impl Ann {
@@ -266,6 +268,73 @@ fn stroke(width: f32) -> Stroke {
 /// Trait net, sans ombre.
 fn stroke_shadowed(pm: &mut PixmapMut, path: &Path, c: [u8; 3], w: f32, _sf: f32) {
     pm.stroke_path(path, &paint(c, 255), &stroke(w), Transform::identity(), None);
+}
+
+/// Répartition des teintes de l'arc-en-ciel sur une annotation.
+#[derive(Clone, Copy)]
+pub enum HueMap {
+    /// Tour complet autour d'un centre (formes fermées).
+    Angle(f32, f32),
+    /// Le long d'un axe : origine, direction unitaire, longueur (traits).
+    Axis(f32, f32, f32, f32, f32),
+}
+
+impl HueMap {
+    pub fn axis(a: P, b: P) -> HueMap {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let len = (dx * dx + dy * dy).sqrt().max(1.0);
+        HueMap::Axis(a.x, a.y, dx / len, dy / len, len)
+    }
+    fn hue(self, x: f32, y: f32) -> f32 {
+        match self {
+            HueMap::Angle(cx, cy) => (y - cy).atan2(x - cx).to_degrees() + 90.0,
+            // 300° seulement : le rouge du départ ne revient pas à l'arrivée.
+            HueMap::Axis(ox, oy, ux, uy, len) => ((x - ox) * ux + (y - oy) * uy).clamp(0.0, len) / len * 300.0,
+        }
+    }
+}
+
+/// Remplit une forme de teintes saturées selon `m`, sur un masque à sa taille.
+pub fn rainbow_fill(pm: &mut PixmapMut, path: &Path, m: HueMap, alpha: f32) {
+    let b = path.bounds();
+    let (bx, by) = (b.left().floor() as i32 - 1, b.top().floor() as i32 - 1);
+    let (bw, bh) = (b.width().ceil() as u32 + 3, b.height().ceil() as u32 + 3);
+    let Some(mut mask) = Mask::new(bw, bh) else { return };
+    mask.fill_path(path, FillRule::Winding, true, Transform::from_translate(-bx as f32, -by as f32));
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    let md = mask.data();
+    let d = pm.data_mut();
+    for yy in 0..bh as i32 {
+        let py = by + yy;
+        if py < 0 || py >= ph {
+            continue;
+        }
+        for xx in 0..bw as i32 {
+            let cov = md[(yy * bw as i32 + xx) as usize];
+            let px = bx + xx;
+            if cov == 0 || px < 0 || px >= pw {
+                continue;
+            }
+            let c = crate::ui::hsv(m.hue(px as f32 + 0.5, py as f32 + 0.5), 1.0, 1.0);
+            let a = cov as f32 / 255.0 * alpha;
+            let i = ((py * pw + px) * 4) as usize;
+            for k in 0..3 {
+                d[i + k] = (c[k] as f32 * a + d[i + k] as f32 * (1.0 - a)) as u8;
+            }
+            d[i + 3] = (255.0 * a + d[i + 3] as f32 * (1.0 - a)) as u8;
+        }
+    }
+}
+
+/// Trait d'une annotation : sa couleur, ou l'arc-en-ciel.
+fn stroke_ann(pm: &mut PixmapMut, path: &Path, ann: &Ann, w: f32, m: HueMap, sf: f32) {
+    if ann.rainbow {
+        if let Some(o) = path.stroke(&stroke(w), 1.0) {
+            rainbow_fill(pm, &o, m, 1.0);
+        }
+    } else {
+        stroke_shadowed(pm, path, ann.color, w, sf);
+    }
 }
 
 fn oval(x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Path> {
@@ -506,11 +575,16 @@ pub fn draw_loupe_preview(pm: &mut PixmapMut, l: &Ann, sf: f32) {
 }
 
 /// Pastille fantôme sous le pointeur : la place qu'occupera le prochain numéro.
-pub fn draw_number_ghost(pm: &mut PixmapMut, c: P, diam: f32, color: [u8; 3], text: &str, font: Option<&FontRef<'static>>, sf: f32) {
+#[allow(clippy::too_many_arguments)]
+pub fn draw_number_ghost(pm: &mut PixmapMut, c: P, diam: f32, color: [u8; 3], text: &str, font: Option<&FontRef<'static>>, sf: f32, rainbow: bool) {
     let id = Transform::identity();
     let r = diam / 2.0;
     if let Some(p) = PathBuilder::from_circle(c.x, c.y, r) {
-        pm.fill_path(&p, &paint(color, 165), FillRule::Winding, id, None);
+        if rainbow {
+            rainbow_fill(pm, &p, HueMap::Angle(c.x, c.y), 0.65);
+        } else {
+            pm.fill_path(&p, &paint(color, 165), FillRule::Winding, id, None);
+        }
         let mut st = stroke((1.0 * sf).max(diam * 0.035));
         st.dash = StrokeDash::new(vec![3.0 * sf, 2.5 * sf], 0.0);
         pm.stroke_path(&p, &paint([255, 255, 255], 240), &st, id, None);
@@ -548,13 +622,13 @@ pub fn draw_ann(pm: &mut PixmapMut, ann: &Ann, sf: f32, font: Option<&FontRef<'s
             let (x0, y0, x1, y1) = ann.bbox();
             if let Some(r) = Rect::from_ltrb(x0, y0, x1, y1) {
                 let path = PathBuilder::from_rect(r);
-                stroke_shadowed(pm, &path, ann.color, t, sf);
+                stroke_ann(pm, &path, ann, t, HueMap::Angle((x0 + x1) / 2.0, (y0 + y1) / 2.0), sf);
             }
         }
         Tool::Ellipse => {
             let (x0, y0, x1, y1) = ann.bbox();
             if let Some(path) = oval(x0, y0, x1, y1) {
-                stroke_shadowed(pm, &path, ann.color, t, sf);
+                stroke_ann(pm, &path, ann, t, HueMap::Angle((x0 + x1) / 2.0, (y0 + y1) / 2.0), sf);
             }
         }
         Tool::Line => {
@@ -563,10 +637,10 @@ pub fn draw_ann(pm: &mut PixmapMut, ann: &Ann, sf: f32, font: Option<&FontRef<'s
             pb.move_to(ann.a.x, ann.a.y);
             pb.line_to(e.x, e.y);
             if let Some(path) = pb.finish() {
-                stroke_shadowed(pm, &path, ann.color, t, sf);
+                stroke_ann(pm, &path, ann, t, HueMap::axis(ann.a, e), sf);
             }
         }
-        Tool::Arrow => draw_arrow(pm, ann.a, ann.end(), ann.color, t, sf),
+        Tool::Arrow => draw_arrow(pm, ann, ann.a, ann.end(), t, sf),
         Tool::Pen => {
             if ann.pts.len() < 2 {
                 return;
@@ -581,7 +655,16 @@ pub fn draw_ann(pm: &mut PixmapMut, ann: &Ann, sf: f32, font: Option<&FontRef<'s
             let l = p[p.len() - 1];
             pb.line_to(l.x, l.y);
             if let Some(path) = pb.finish() {
-                stroke_shadowed(pm, &path, ann.color, t, sf);
+                // Tracé refermé sur lui-même : tour de roue ; sinon d'un bout à l'autre.
+                let bb = path.bounds();
+                let diag = (bb.width().powi(2) + bb.height().powi(2)).sqrt();
+                let gap = ((l.x - p[0].x).powi(2) + (l.y - p[0].y).powi(2)).sqrt();
+                let m = if gap < diag * 0.3 {
+                    HueMap::Angle(bb.left() + bb.width() / 2.0, bb.top() + bb.height() / 2.0)
+                } else {
+                    HueMap::axis(p[0], l)
+                };
+                stroke_ann(pm, &path, ann, t, m, sf);
             }
         }
         Tool::Highlight => {
@@ -589,8 +672,13 @@ pub fn draw_ann(pm: &mut PixmapMut, ann: &Ann, sf: f32, font: Option<&FontRef<'s
             if let Some((top, bot)) = ann.row {
                 let (x0, x1) = (ann.a.x.min(ann.b.x), ann.a.x.max(ann.b.x));
                 if let Some(r) = rounded_rect(x0, top, (x1 - x0).max(1.0), bot - top, 2.0 * sf) {
-                    let pt = highlight_paint(pm, ann.color, (x0, top, x1, bot));
-                    pm.fill_path(&r, &pt, FillRule::Winding, Transform::identity(), None);
+                    if ann.rainbow {
+                        let m = HueMap::axis(P { x: x0, y: top }, P { x: x1, y: top });
+                        rainbow_fill(pm, &r, m, 0.45);
+                    } else {
+                        let pt = highlight_paint(pm, ann.color, (x0, top, x1, bot));
+                        pm.fill_path(&r, &pt, FillRule::Winding, Transform::identity(), None);
+                    }
                 }
                 return;
             }
@@ -610,9 +698,16 @@ pub fn draw_ann(pm: &mut PixmapMut, ann: &Ann, sf: f32, font: Option<&FontRef<'s
             }
             if let Some(path) = pb.finish() {
                 let b = path.bounds();
-                let pt = highlight_paint(pm, ann.color, (b.left(), b.top(), b.right(), b.bottom()));
                 let st = Stroke { width: t, line_cap: LineCap::Square, line_join: LineJoin::Round, ..Stroke::default() };
-                pm.stroke_path(&path, &pt, &st, Transform::identity(), None);
+                if ann.rainbow {
+                    let m = HueMap::axis(P { x: b.left(), y: b.top() }, P { x: b.right(), y: b.top() });
+                    if let Some(o) = path.stroke(&st, 1.0) {
+                        rainbow_fill(pm, &o, m, 0.45);
+                    }
+                } else {
+                    let pt = highlight_paint(pm, ann.color, (b.left(), b.top(), b.right(), b.bottom()));
+                    pm.stroke_path(&path, &pt, &st, Transform::identity(), None);
+                }
             }
         }
         Tool::Number => {
@@ -621,13 +716,17 @@ pub fn draw_ann(pm: &mut PixmapMut, ann: &Ann, sf: f32, font: Option<&FontRef<'s
             let (cx, cy) = (ann.b.x, ann.b.y);
             let id = Transform::identity();
             if let Some(c) = PathBuilder::from_circle(cx, cy, r) {
-                pm.fill_path(&c, &paint(ann.color, 255), FillRule::Winding, id, None);
+                if ann.rainbow {
+                    rainbow_fill(pm, &c, HueMap::Angle(cx, cy), 1.0);
+                } else {
+                    pm.fill_path(&c, &paint(ann.color, 255), FillRule::Winding, id, None);
+                }
                 pm.stroke_path(&c, &paint([255, 255, 255], 230), &stroke((0.8 * sf).max(t * 0.03)), id, None);
             }
             if let Some(font) = font {
                 let c = ann.color;
                 let lum = 0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32;
-                let ink = if lum > 170.0 { [28, 28, 30] } else { [255, 255, 255] };
+                let ink = if lum > 170.0 && !ann.rainbow { [28, 28, 30] } else { [255, 255, 255] };
                 let fs = t * if ann.text.chars().count() > 1 { 0.5 } else { 0.58 };
                 // Centrage sur le contour réel des chiffres, pas sur la police.
                 if let Some((x0, y0, x1, y1)) = ink_bounds(font, fs, &ann.text) {
@@ -647,7 +746,7 @@ pub fn draw_ann(pm: &mut PixmapMut, ann: &Ann, sf: f32, font: Option<&FontRef<'s
 }
 
 /// Flèche à pointe ouverte : deux traits de la même épaisseur que le corps.
-fn draw_arrow(pm: &mut PixmapMut, a: P, b: P, c: [u8; 3], t: f32, sf: f32) {
+fn draw_arrow(pm: &mut PixmapMut, ann: &Ann, a: P, b: P, t: f32, sf: f32) {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len = (dx * dx + dy * dy).sqrt();
     if len < 1.0 {
@@ -665,7 +764,7 @@ fn draw_arrow(pm: &mut PixmapMut, a: P, b: P, c: [u8; 3], t: f32, sf: f32) {
     pb.line_to(b.x, b.y);
     pb.line_to(base.x - nx * spread, base.y - ny * spread);
     if let Some(path) = pb.finish() {
-        stroke_shadowed(pm, &path, c, t, sf);
+        stroke_ann(pm, &path, ann, t, HueMap::axis(a, b), sf);
     }
 }
 
@@ -816,7 +915,7 @@ pub fn line_width(font: &FontRef<'static>, size: f32, s: &str) -> f32 {
 fn draw_text_ann(pm: &mut PixmapMut, font: &FontRef<'static>, ann: &Ann, size: f32, caret: bool, sf: f32) {
     let c = ann.color;
     let lum = 0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32;
-    let halo = if lum < 70.0 { [255, 255, 255] } else { [0, 0, 0] };
+    let halo = if lum < 70.0 && !ann.rainbow { [255, 255, 255] } else { [0, 0, 0] };
     let o = (size * 0.06).max(sf);
     let lh = size * 1.22;
     let lines: Vec<&str> = ann.text.split('\n').collect();
@@ -825,7 +924,17 @@ fn draw_text_ann(pm: &mut PixmapMut, font: &FontRef<'static>, ann: &Ann, size: f
         for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7), (0.7, 0.7)] {
             draw_line(pm, font, size, ann.a.x + dx * o, y + dy * o, line, halo, 0.55);
         }
-        draw_line(pm, font, size, ann.a.x, y, line, c, 1.0);
+        if ann.rainbow {
+            let total = line_width(font, size, line).max(1.0);
+            let mut x = ann.a.x;
+            for ch in line.chars() {
+                let s = ch.to_string();
+                let hue = (x - ann.a.x) / total * 300.0;
+                x += draw_line(pm, font, size, x, y, &s, crate::ui::hsv(hue, 1.0, 1.0), 1.0);
+            }
+        } else {
+            draw_line(pm, font, size, ann.a.x, y, line, c, 1.0);
+        }
     }
     if caret {
         let last = lines.last().copied().unwrap_or("");

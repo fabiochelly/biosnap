@@ -157,6 +157,9 @@ pub struct App {
     /// Couleur du trait, commune aux outils ; le surligneur a la sienne.
     color: [u8; 3],
     hl_color: [u8; 3],
+    /// Couleur arc-en-ciel (roue de la palette) pour le trait et le surligneur.
+    rainbow: bool,
+    hl_rainbow: bool,
     icons: Option<ui::Icons>,
     /// Zones cliquables de la barre, et la barre entière.
     bar_hits: Vec<([f32; 4], Hit)>,
@@ -254,7 +257,7 @@ struct FrameCtx<'a> {
     sel: Option<IR>,
     cut: Option<&'a Ann>,
     loupe: Option<&'a Ann>,
-    ghost: Option<(P, f32, [u8; 3], String)>,
+    ghost: Option<(P, f32, [u8; 3], String, bool)>,
     font: Option<&'a FontRef<'static>>,
     /// La pastille d'aide ; absente de la toute première image pour l'afficher plus tôt.
     hint: bool,
@@ -300,8 +303,8 @@ fn paint_frame(pm: &mut PixmapMut, imgs: &Imgs, c: &FrameCtx) -> Vec<([f32; 4], 
                 if let Some(l) = c.loupe {
                     draw::draw_loupe_preview(pm, l, sf);
                 }
-                if let Some((p, d, col, t)) = c.ghost.as_ref() {
-                    draw::draw_number_ghost(pm, *p, *d, *col, t, c.font, sf);
+                if let Some((p, d, col, t, rb)) = c.ghost.as_ref() {
+                    draw::draw_number_ghost(pm, *p, *d, *col, t, c.font, sf, *rb);
                 }
             }
             if let Some((x, row, col)) = c.ibeam {
@@ -460,6 +463,7 @@ impl App {
             size: self.size_of(self.tool),
             constrain: self.mods.shift,
             row: None,
+            rainbow: self.rainbow_of(self.tool),
         }
     }
 
@@ -564,9 +568,9 @@ impl App {
 
     fn over_bar(&self) -> bool {
         self.phase == Phase::Editing
-            && self.bar_rect.is_some_and(|r| {
+            && (self.hit_at(self.ptr).is_some() || self.bar_rect.is_some_and(|r| {
                 self.ptr.x >= r[0] && self.ptr.y >= r[1] && self.ptr.x < r[0] + r[2] && self.ptr.y < r[1] + r[3]
-            })
+            }))
     }
 
     fn hit_at(&self, p: P) -> Option<Hit> {
@@ -604,6 +608,7 @@ impl App {
         match hit {
             Hit::Tool(t) => self.select_tool(t),
             Hit::Color(i) => self.set_color(i),
+            Hit::Wheel => self.set_rainbow(),
             Hit::Copy => self.finish(Finish::Copy),
             Hit::Save => self.finish(Finish::Save),
             Hit::Ocr => self.finish(Finish::Ocr),
@@ -668,6 +673,7 @@ impl App {
                     draw_color: self.color_of(self.size_target().0),
                     hover: self.hover_hit,
                     editing_text: self.text.is_some(),
+                    rainbow: self.rainbow_of(self.size_target().0),
                 };
                 let (bw, bh) = ui::bar_size(f, &b, self.sf);
                 let (x, y) = self.bar_pos(bw, bh);
@@ -690,7 +696,7 @@ impl App {
                 && !self.over_bar()
                 && self.sel.is_some())
             .then(|| {
-                (self.ptr, self.size_of(Tool::Number) * self.sf, self.color, self.next_number().to_string())
+                (self.ptr, self.size_of(Tool::Number) * self.sf, self.color, self.next_number().to_string(), self.rainbow)
             }),
             font: self.font,
             hint: !self.first_frame,
@@ -894,21 +900,52 @@ impl App {
     }
 
     fn set_color(&mut self, i: usize) {
-        let c = draw::PALETTE[i];
+        self.set_rgb(draw::PALETTE[i]);
+    }
+
+    fn rainbow_of(&self, t: Tool) -> bool {
+        if t == Tool::Highlight { self.hl_rainbow } else { self.rainbow }
+    }
+
+    /// Choisit l'arc-en-ciel pour l'outil visé (et la dernière annotation).
+    fn set_rainbow(&mut self) {
+        let tool = self.size_target().0;
+        if matches!(tool, Tool::Blur | Tool::Pixel | Tool::Loupe | Tool::Cut) {
+            return;
+        }
+        if tool == Tool::Highlight {
+            self.hl_rainbow = true;
+        } else {
+            self.rainbow = true;
+        }
+        if let Some(a) = self.current.as_mut().or(self.text.as_mut()) {
+            a.rainbow = true;
+        } else if self.last_live {
+            if let Some(a) = self.anns.last_mut() {
+                a.rainbow = true;
+            }
+        }
+    }
+
+    fn set_rgb(&mut self, c: [u8; 3]) {
         let tool = self.size_target().0;
         if matches!(tool, Tool::Blur | Tool::Pixel | Tool::Loupe | Tool::Cut) {
             return;
         }
         if tool == Tool::Highlight {
             self.hl_color = c;
+            self.hl_rainbow = false;
         } else {
             self.color = c;
+            self.rainbow = false;
         }
         if let Some(a) = self.current.as_mut().or(self.text.as_mut()) {
             a.color = c;
+            a.rainbow = false;
         } else if self.last_live {
             if let Some(a) = self.anns.last_mut() {
                 a.color = c;
+                a.rainbow = false;
             }
         }
     }
@@ -990,6 +1027,13 @@ impl App {
         }
         self.tool = Tool::Rect;
         self.cache_dirty = true;
+        // BIOSNAP_DEMO_RAINBOW : toutes les annotations en arc-en-ciel.
+        if std::env::var_os("BIOSNAP_DEMO_RAINBOW").is_some() {
+            for a in self.anns.iter_mut() {
+                a.rainbow = true;
+            }
+            self.rainbow = true;
+        }
         // BIOSNAP_DEMO_GROW : une ellipse qui déborde, le cadre doit grandir.
         if std::env::var_os("BIOSNAP_DEMO_GROW").is_some() {
             self.tool = Tool::Ellipse;
@@ -1250,6 +1294,8 @@ fn main() {
         sizes: TOOLS.map(|t| t.size_spec().0),
         color: draw::PALETTE[0],
         hl_color: draw::PALETTE[2],
+        rainbow: false,
+        hl_rainbow: false,
         icons: None,
         bar_hits: Vec::new(),
         bar_rect: None,
@@ -1584,6 +1630,8 @@ impl App {
             self.adjust_size(1.0);
         } else if ks == Keysym::Down || ks == Keysym::Left {
             self.adjust_size(-1.0);
+        } else if ev.raw_code == 11 || ch == Some('0') {
+            self.set_rainbow();
         } else if let Some(d) = digit.filter(|d| *d < draw::PALETTE.len()) {
             self.set_color(d);
         } else if let Some(t) = TOOLS.iter().find(|t| Some(t.key()) == ch) {
