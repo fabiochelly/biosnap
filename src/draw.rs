@@ -1152,6 +1152,57 @@ fn frame_lines(pm: &mut PixmapMut, x0: f32, y0: f32, x1: f32, y1: f32, fine: f32
     }
 }
 
+/// Variante de texture de la couronne (essais : BIOSNAP_REFLEX=0..4).
+fn reflex_style() -> u8 {
+    static S: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("BIOSNAP_REFLEX").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+fn hash2(x: i32, y: i32) -> u32 {
+    let mut v = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
+    v ^= v >> 15;
+    v = v.wrapping_mul(0x2C1B_3C6D);
+    v ^ (v >> 12)
+}
+
+/// Pixel de la couronne selon la variante : `b` flou, `sh` net, carrés de côté `n`.
+fn ring_texture(b: &[u8], sh: &[u8], n: i32, x: i32, y: i32, d: f32, sf: f32) -> [f32; 3] {
+    let at = |img: &[u8], x: i32, y: i32| -> [f32; 3] {
+        let (x, y) = (x.clamp(0, n - 1), y.clamp(0, n - 1));
+        let i = ((y * n + x) * 4) as usize;
+        [img[i] as f32, img[i + 1] as f32, img[i + 2] as f32]
+    };
+    let add = |p: [f32; 3], g: f32| [(p[0] + g).clamp(0.0, 255.0), (p[1] + g).clamp(0.0, 255.0), (p[2] + g).clamp(0.0, 255.0)];
+    // Microprismes : petites pyramides ; chaque facette dévie l'image et
+    // prend une lumière différente.
+    let prisms = |img: &[u8], cell: f32, dev: f32, light: f32| {
+        let cs = cell.max(3.0);
+        let (u, v) = ((x as f32 % cs) / cs - 0.5, (y as f32 % cs) / cs - 0.5);
+        let (ox, oy, l) = if u.abs() > v.abs() {
+            if u < 0.0 { (-dev, 0.0, light * 0.5) } else { (dev, 0.0, -light * 0.5) }
+        } else if v < 0.0 {
+            (0.0, -dev, light)
+        } else {
+            (0.0, dev, -light)
+        };
+        add(at(img, x + ox as i32, y + oy as i32), l)
+    };
+    match reflex_style() {
+        // Microprismes sur l'image floue.
+        1 => prisms(b, 3.0 * sf, 3.0 * sf, 10.0),
+        // Dépoli : grain fin monochrome, discret.
+        2 => {
+            let g = (hash2(x, y) & 0xFF) as f32 / 255.0 - 0.5;
+            add(at(b, x, y), g * 16.0 + 4.0)
+        }
+        // Anneaux de Fresnel concentriques.
+        3 => add(at(b, x, y), (d / (1.4 * sf) * std::f32::consts::PI).sin() * 8.0),
+        // Microprismes sur l'image nette : elle se fragmente et scintille.
+        4 => prisms(sh, 3.0 * sf, 4.0 * sf, 8.0),
+        _ => at(b, x, y),
+    }
+}
+
 /// Visée reflex au centre de la sélection : couronne floue (microprismes)
 /// autour d'un stigmomètre net coupé en deux demi-disques décalés.
 pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
@@ -1189,11 +1240,11 @@ pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
             let d = (dx * dx + dy * dy).sqrt();
             let o = (((y0 + y) * pw + x0 + x) * 4) as usize;
             if d <= rr + 0.5 && d >= ri - 0.5 {
-                // Couronne floue, bords adoucis.
+                // Couronne (microprismes), bords adoucis.
                 let a = ((rr + 0.5 - d).min(d - ri + 0.5)).clamp(0.0, 1.0);
-                let i = ((y * n + x) * 4) as usize;
+                let px = ring_texture(b, sh, n, x, y, d, sf);
                 for k in 0..3 {
-                    dst[o + k] = (b[i + k] as f32 * a + dst[o + k] as f32 * (1.0 - a)) as u8;
+                    dst[o + k] = (px[k] * a + dst[o + k] as f32 * (1.0 - a)) as u8;
                 }
             } else if d < ri - 0.5 {
                 // Stigmomètre : deux demi-disques nets, décalés en sens contraires.
@@ -1207,7 +1258,12 @@ pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
     }
     let id = Transform::identity();
     let thin = Stroke { width: (0.6 * sf).max(1.0), ..Stroke::default() };
-    for (rad, al) in [(rr, 110u8), (ri, 150)] {
+    // Traits du cercle : 20 % d'opacité (BIOSNAP_REFLEX_LINES=0 : aucun, essais).
+    let al = std::env::var("BIOSNAP_REFLEX_LINES").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(51);
+    if al == 0 {
+        return;
+    }
+    for rad in [rr, ri] {
         if let Some(p) = PathBuilder::from_circle(cx, cy, rad) {
             pm.stroke_path(&p, &paint([255, 255, 255], al), &thin, id, None);
         }
@@ -1216,7 +1272,7 @@ pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
     pb.move_to(cx - ri, cy);
     pb.line_to(cx + ri, cy);
     if let Some(p) = pb.finish() {
-        pm.stroke_path(&p, &paint([255, 255, 255], 120), &thin, id, None);
+        pm.stroke_path(&p, &paint([255, 255, 255], al), &thin, id, None);
     }
 }
 
