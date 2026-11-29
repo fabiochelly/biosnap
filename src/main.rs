@@ -81,6 +81,8 @@ struct Imgs {
     /// Photo de l'écran ; la sélection y est réécrite à chaque coupe.
     source: Pixmap,
     dimmed: Pixmap,
+    /// Photo floutée (calculée en arrière-plan) : couronne de la visée.
+    blurred: Option<Pixmap>,
     /// Source + flous/pixels validés (recalculé seulement quand ils changent).
     cache: Option<Pixmap>,
     /// Image composée de la sélection.
@@ -182,7 +184,7 @@ pub struct App {
     first_frame: bool,
     conn: Connection,
     /// Fond flouté calculé en arrière-plan, reçu à la fin du calcul.
-    bg_blur: Option<std::sync::mpsc::Receiver<Pixmap>>,
+    bg_blur: Option<std::sync::mpsc::Receiver<(Pixmap, Pixmap)>>,
     dim: Option<Dim>,
     dim_shown: bool,
     /// Second nom (XRGB, opaque) du tampon capturé, attaché tel quel à l'écran.
@@ -292,7 +294,11 @@ fn paint_frame(pm: &mut PixmapMut, imgs: &Imgs, c: &FrameCtx) -> Vec<([f32; 4], 
         Phase::Selecting => {
             if let Some(r) = c.hover {
                 copy_rect(imgs.source.data(), pm.data_mut(), width, r);
-                draw::draw_reflex(pm, r, sf);
+                let tr = Instant::now();
+                draw::draw_reflex(pm, r, sf, imgs.blurred.as_ref());
+                if std::env::var_os("BIOSNAP_DEBUG").is_some() {
+                    eprintln!("          dont visée : {:.1} ms", tr.elapsed().as_secs_f64() * 1000.0);
+                }
                 draw::stroke_rect(pm, r, sf, None);
                 if c.dragging {
                     if let Some(f) = c.font_ui {
@@ -399,21 +405,29 @@ impl App {
         self.imgs = Some(Imgs {
             source: Pixmap::from_vec(src, size).unwrap(),
             dimmed: Pixmap::from_vec(dim, size).unwrap(),
+            blurred: None,
             cache: None,
             work: None,
             frame: None,
         });
         {
-            // Le fond flou (~80 ms) se calcule à côté : l'image assombrie
-            // nette s'affiche d'abord, puis le flou la remplace.
+            // Le flou (~80 ms) se calcule à côté : l'image assombrie nette
+            // s'affiche d'abord, puis sa version floue la remplace. La photo
+            // floue sert aussi à la visée, qui n'a alors plus rien à flouter.
             if let Some(imgs) = self.imgs.as_ref() {
-                let dimmed = imgs.dimmed.clone();
+                let source = imgs.source.clone();
                 let (tx, rx) = std::sync::mpsc::channel();
                 self.bg_blur = Some(rx);
                 let (conn, qh) = (self.conn.clone(), qh.clone());
                 std::thread::spawn(move || {
-                    if let Some(b) = draw::blurred_background(&dimmed, 3) {
-                        let _ = tx.send(b);
+                    if let Some(b) = draw::blurred_background(&source, 3) {
+                        let mut d = b.clone();
+                        for px in d.data_mut().chunks_exact_mut(4) {
+                            for c in &mut px[..3] {
+                                *c = ((*c as u16 * 140) >> 8) as u8;
+                            }
+                        }
+                        let _ = tx.send((b, d));
                         // Réveille la boucle principale.
                         conn.display().sync(&qh, ());
                         let _ = conn.flush();
@@ -2140,10 +2154,11 @@ impl Dispatch<WpSinglePixelBufferManagerV1, ()> for App {
 }
 impl Dispatch<wl_callback::WlCallback, ()> for App {
     fn event(app: &mut Self, _: &wl_callback::WlCallback, _: wl_callback::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
-        let Some(b) = app.bg_blur.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        let Some((b, d)) = app.bg_blur.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
         app.bg_blur = None;
         if let Some(imgs) = app.imgs.as_mut() {
-            imgs.dimmed = b;
+            imgs.dimmed = d;
+            imgs.blurred = Some(b);
         }
         app.log("fond flou prêt");
         app.request_redraw(qh);

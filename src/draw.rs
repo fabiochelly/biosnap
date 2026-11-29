@@ -1084,7 +1084,8 @@ fn ring_texture(b: &[u8], n: i32, x: i32, y: i32, sf: f32) -> [f32; 3] {
 
 /// Visée reflex au centre de la sélection : couronne de microprismes autour
 /// d'un stigmomètre coupé en deux (haut net et décalé, bas flou).
-pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
+/// `blurred` : photo floutée d'avance ; sinon, flou local (plus coûteux).
+pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32, blurred: Option<&Pixmap>) {
     let rr = (52.0 * sf).min(r.w.min(r.h) as f32 / 4.0);
     if rr < 18.0 * sf {
         return;
@@ -1107,7 +1108,16 @@ pub fn draw_reflex(pm: &mut PixmapMut, r: IR, sf: f32) {
         }
     }
     let sharp = tmp.clone();
-    blur(&mut tmp.as_mut(), IR { x: 0, y: 0, w: n, h: n }, (5.0 * sf) as usize);
+    match blurred {
+        Some(bl) if bl.width() == pw as u32 => {
+            let (s, d) = (bl.data(), tmp.data_mut());
+            for y in 0..n {
+                let s0 = (((y0 + y) * pw + x0) * 4) as usize;
+                d[(y * n * 4) as usize..((y + 1) * n * 4) as usize].copy_from_slice(&s[s0..s0 + (n * 4) as usize]);
+            }
+        }
+        _ => blur(&mut tmp.as_mut(), IR { x: 0, y: 0, w: n, h: n }, (5.0 * sf) as usize),
+    }
     // Décalage horizontal des deux demi-disques (image « non mise au point »).
     let shift = (3.0 * sf).round() as i32;
     let (b, sh) = (tmp.data(), sharp.data());
