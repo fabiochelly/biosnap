@@ -590,7 +590,7 @@ impl App {
             loupe: self.current.as_ref().filter(|c| c.tool == Tool::Loupe),
             ghost: (self.phase == Phase::Editing
                 && self.tool == Tool::Number
-                && self.current.is_none()
+                && (self.current.is_none() || self.demo)
                 && self.text.is_none()
                 && !self.over_bar()
                 && self.sel.is_some_and(|s| s.contains(self.ptr)))
@@ -885,6 +885,17 @@ impl App {
         }
         self.tool = Tool::Rect;
         self.cache_dirty = true;
+        // BIOSNAP_DEMO_PREVIEW : fantôme du numéro sous un pointeur fictif, et
+        // une loupe en cours de tracé.
+        if std::env::var_os("BIOSNAP_DEMO_PREVIEW").is_some() {
+            self.anns.retain(|a| a.tool != Tool::Loupe);
+            self.tool = Tool::Loupe;
+            let mut l = self.new_ann(P { x: x0 + sw * 0.62, y: y0 + sh * 0.60 });
+            l.b = P { x: x0 + sw * 0.82, y: y0 + sh * 0.70 };
+            self.current = Some(l);
+            self.tool = Tool::Number;
+            self.ptr = P { x: x0 + sw * 0.25, y: y0 + sh * 0.85 };
+        }
         match std::env::var("BIOSNAP_DEMO_FINISH").as_deref() {
             Ok("copy") => self.finish(Finish::Copy),
             Ok("save") => self.finish(Finish::Save),
@@ -1052,6 +1063,14 @@ fn main() {
         return;
     }
     let t0 = Instant::now();
+    // Une seule capture à la fois : un second appel (PRINT deux fois) s'arrête.
+    // Le verrou tombe tout seul avec le processus, même s'il plante.
+    let lock_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    let _lock = match std::fs::File::create(format!("{lock_dir}/biosnap.lock")) {
+        Ok(f) if f.try_lock().is_ok() => Some(f),
+        Ok(_) => return,
+        Err(_) => None,
+    };
     if args.iter().any(|a| a == "--after-launcher") {
         hypr::wait_layers_gone(&["fabio-launcher", "omarchy-menu"], 600);
     }

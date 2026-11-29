@@ -503,15 +503,15 @@ pub fn draw_number_ghost(pm: &mut PixmapMut, c: P, diam: f32, color: [u8; 3], te
     let id = Transform::identity();
     let r = diam / 2.0;
     if let Some(p) = PathBuilder::from_circle(c.x, c.y, r) {
-        pm.fill_path(&p, &paint(color, 120), FillRule::Winding, id, None);
-        let mut st = stroke((0.8 * sf).max(diam * 0.03));
+        pm.fill_path(&p, &paint(color, 165), FillRule::Winding, id, None);
+        let mut st = stroke((1.0 * sf).max(diam * 0.035));
         st.dash = StrokeDash::new(vec![3.0 * sf, 2.5 * sf], 0.0);
-        pm.stroke_path(&p, &paint([255, 255, 255], 200), &st, id, None);
+        pm.stroke_path(&p, &paint([255, 255, 255], 240), &st, id, None);
     }
     if let Some(font) = font {
         let fs = diam * if text.chars().count() > 1 { 0.5 } else { 0.58 };
         if let Some((x0, y0, x1, y1)) = ink_bounds(font, fs, text) {
-            draw_line(pm, font, fs, c.x - (x0 + x1) / 2.0, c.y - (y0 + y1) / 2.0, text, [255, 255, 255], 0.8);
+            draw_line(pm, font, fs, c.x - (x0 + x1) / 2.0, c.y - (y0 + y1) / 2.0, text, [255, 255, 255], 0.95);
         }
     }
 }
