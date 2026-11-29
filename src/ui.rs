@@ -347,14 +347,12 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
     let bw = BTN_W * sf;
     let mut cx = x + PAD * sf;
 
-    // Séparateur : filet vertical qui s'estompe aux deux bouts, avec un
-    // petit losange lumineux en son milieu.
+    // Séparateur : filet vertical qui s'estompe aux deux bouts.
     let sep = |pm: &mut PixmapMut, cx: f32| {
         let (t, bt) = (y + 12.0 * sf, y + h - 12.0 * sf);
-        let mid = (t + bt) / 2.0;
         let stops = vec![
             tiny_skia::GradientStop::new(0.0, tiny_skia::Color::from_rgba8(255, 255, 255, 0)),
-            tiny_skia::GradientStop::new(0.5, tiny_skia::Color::from_rgba8(255, 255, 255, 80)),
+            tiny_skia::GradientStop::new(0.5, tiny_skia::Color::from_rgba8(255, 255, 255, 95)),
             tiny_skia::GradientStop::new(1.0, tiny_skia::Color::from_rgba8(255, 255, 255, 0)),
         ];
         let Some(shader) = tiny_skia::LinearGradient::new(
@@ -371,17 +369,6 @@ pub fn draw_bar(pm: &mut PixmapMut, font: &FontRef<'static>, icons: &Icons, b: &
         gp.anti_alias = true;
         if let Some(r) = tiny_skia::Rect::from_xywh(cx - 0.5 * sf, t, sf, bt - t) {
             pm.fill_rect(r, &gp, id, None);
-        }
-        let d = 2.6 * sf;
-        let mut pb = PathBuilder::new();
-        pb.move_to(cx, mid - d);
-        pb.line_to(cx + d, mid);
-        pb.line_to(cx, mid + d);
-        pb.line_to(cx - d, mid);
-        pb.close();
-        if let Some(p) = pb.finish() {
-            pm.fill_path(&p, &paint([26, 26, 32], 255), FillRule::Winding, id, None);
-            pm.fill_path(&p, &paint([255, 255, 255], 120), FillRule::Winding, id, None);
         }
     };
     let button = |pm: &mut PixmapMut, cx: f32, by: f32, name: &str, tint: [u8; 3], active: bool, hover: bool, key: &str| {
