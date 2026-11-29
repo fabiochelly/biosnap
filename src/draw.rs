@@ -1058,11 +1058,7 @@ pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32, hot: Option<usize>) {
     let id = Transform::identity();
     let (x0, y0) = (r.x as f32, r.y as f32);
     let (x1, y1) = ((r.x + r.w) as f32, (r.y + r.h) as f32);
-    let fine = (0.5 * sf).max(1.0);
-    // Essai : cadre sans filet, les équerres seules (BIOSNAP_FRAME_LINE=1 le remet).
-    if std::env::var_os("BIOSNAP_FRAME_LINE").is_some() {
-        frame_lines(pm, x0, y0, x1, y1, fine);
-    }
+    // Pas de filet : le passage du net au flou assombri marque le bord.
     // Équerres posées juste à l'extérieur : elles ne mordent pas sur l'image.
     let o = 2.5 * sf;
     let th = 2.2 * sf;
@@ -1084,15 +1080,6 @@ pub fn stroke_rect(pm: &mut PixmapMut, r: IR, sf: f32, hot: Option<usize>) {
     }
 }
 
-/// Côtés du cadre : un filet fin à 20 % d'opacité ; le passage du net au
-/// flou dessine l'essentiel du bord.
-fn frame_lines(pm: &mut PixmapMut, x0: f32, y0: f32, x1: f32, y1: f32, fine: f32) {
-    let h = fine / 2.0;
-    if let Some(rect) = Rect::from_ltrb(x0 - h, y0 - h, x1 + h, y1 + h) {
-        let path = PathBuilder::from_rect(rect);
-        pm.stroke_path(&path, &paint([255, 255, 255], 51), &Stroke { width: fine, ..Stroke::default() }, Transform::identity(), None);
-    }
-}
 
 /// Pixel de la couronne : microprismes (petites pyramides) sur l'image
 /// floue `b` ; chaque facette dévie l'image et prend sa propre lumière.
