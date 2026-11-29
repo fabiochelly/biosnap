@@ -574,6 +574,14 @@ pub fn draw_loupe_preview(pm: &mut PixmapMut, l: &Ann, sf: f32) {
     }
 }
 
+/// Fine ombre sous le chiffre d'une pastille arc-en-ciel : sans elle, le
+/// blanc se perd sur le jaune et le cyan.
+fn number_shadow(pm: &mut PixmapMut, font: &FontRef<'static>, fs: f32, x: f32, y: f32, text: &str, sf: f32) {
+    for (dx, dy, a) in [(0.0, 1.0, 0.55), (0.6, 0.7, 0.35), (-0.6, 0.7, 0.35)] {
+        draw_line(pm, font, fs, x + dx * sf, y + dy * sf, text, [0, 0, 0], a);
+    }
+}
+
 /// Pastille fantôme sous le pointeur : la place qu'occupera le prochain numéro.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_number_ghost(pm: &mut PixmapMut, c: P, diam: f32, color: [u8; 3], text: &str, font: Option<&FontRef<'static>>, sf: f32, rainbow: bool) {
@@ -592,7 +600,11 @@ pub fn draw_number_ghost(pm: &mut PixmapMut, c: P, diam: f32, color: [u8; 3], te
     if let Some(font) = font {
         let fs = diam * if text.chars().count() > 1 { 0.5 } else { 0.58 };
         if let Some((x0, y0, x1, y1)) = ink_bounds(font, fs, text) {
-            draw_line(pm, font, fs, c.x - (x0 + x1) / 2.0, c.y - (y0 + y1) / 2.0, text, [255, 255, 255], 0.95);
+            let (x, y) = (c.x - (x0 + x1) / 2.0, c.y - (y0 + y1) / 2.0);
+            if rainbow {
+                number_shadow(pm, font, fs, x, y, text, sf);
+            }
+            draw_line(pm, font, fs, x, y, text, [255, 255, 255], 0.95);
         }
     }
 }
@@ -732,6 +744,9 @@ pub fn draw_ann(pm: &mut PixmapMut, ann: &Ann, sf: f32, font: Option<&FontRef<'s
                 if let Some((x0, y0, x1, y1)) = ink_bounds(font, fs, &ann.text) {
                     let x = cx - (x0 + x1) / 2.0;
                     let y = cy - (y0 + y1) / 2.0;
+                    if ann.rainbow {
+                        number_shadow(pm, font, fs, x, y, &ann.text, sf);
+                    }
                     draw_line(pm, font, fs, x, y, &ann.text, ink, 1.0);
                 }
             }
